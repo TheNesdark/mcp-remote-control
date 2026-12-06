@@ -553,21 +553,32 @@ public class McpAwtAgent {
     }
 
     private static boolean openTreeLeaf(String label) {
+        // Prefer a row in a tree that is actually showing (the module
+        // trees of inactive OutlookBar pages hold rows with the same
+        // labels; activating those opens nothing visible).
+        JTree fallbackTree = null;
+        TreePath fallbackPath = null;
         for (WinRec wr : collectWindows()) {
             for (Rec r : wr.recs) {
                 if (r.treeRow < 0 || !(r.comp instanceof JTree)) continue;
                 if (!label.equalsIgnoreCase(treeRowLabel((JTree) r.comp, r.treeRow))) continue;
                 JTree tree = (JTree) r.comp;
                 TreePath p = tree.getPathForRow(r.treeRow);
-                if (p == null) return false;
-                tree.setSelectionPath(p);
-                tree.scrollPathToVisible(p);
-                tree.requestFocusInWindow();
-                pressEnterKey();
-                return true;
+                if (p == null) continue;
+                if (tree.isShowing()) return activateTreeRow(tree, p);
+                if (fallbackTree == null) { fallbackTree = tree; fallbackPath = p; }
             }
         }
-        return false;
+        return fallbackTree != null && activateTreeRow(fallbackTree, fallbackPath);
+    }
+
+    private static boolean activateTreeRow(JTree tree, TreePath p) {
+        tree.setSelectionPath(p);
+        tree.scrollPathToVisible(p);
+        tree.requestFocusInWindow();
+        try { Thread.sleep(250); } catch (Throwable ignored) { }
+        pressEnterKey();
+        return true;
     }
 
     private static boolean selectTabByTitle(String title) {
