@@ -93,6 +93,11 @@ public static class JavaAwt
 {
     private static readonly object Gate = new();
     private static readonly Dictionary<(int Pid, long Hwnd), (DateTime Expires, List<AwtNode> Nodes)> Cache = new();
+    // PIDs whose JVM already loaded an older helper class (the system
+    // classloader reuses it, so the new jar's agentmain never runs there):
+    // dumps fall back to the v1 bare-path options, actions are refused
+    // until the Java app restarts.
+    private static readonly Dictionary<int, bool> LegacyHelperByPid = new();
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(2);
     private const int AttachTimeoutMs = 20000;
 
@@ -115,6 +120,7 @@ public static class JavaAwt
                 ["lastDurationMs"] = _lastDurationMs,
                 ["lastOk"] = _lastOk,
                 ["cacheEntries"] = Cache.Count,
+                ["legacyHelperPids"] = LegacyHelperByPid.Keys.OrderBy(p => p).ToList(),
             };
         }
     }
@@ -286,10 +292,37 @@ public static class JavaAwt
     }
 
     /// <summary>
-    /// Runs the attach launcher for one helper command and returns the JSON
-    /// it wrote, or null (with error) when attaching was not possible.
+    /// Runs the attach launcher for one helper command, with one legacy
+    /// retry: a JVM that an older agent build already attached to reuses
+    /// the old McpAwtAgent class (system classloader), which treats the
+    /// whole option string as the output path and writes nothing for the
+    /// current protocol. Retrying a dump with the bare path (v1 protocol)
+    /// still works there and marks the PID as legacy (dump-only).
     /// </summary>
     private static string? RunHelper(int pid, string mode, string? arg1, string? arg2, out string? error)
+    {
+        bool legacy;
+        lock (Gate) { legacy = LegacyHelperByPid.TryGetValue(pid, out var flagged) && flagged; }
+        if (legacy && mode != "dump")
+        {
+            error = "this JVM was first attached with an older AWT helper (dump only); restart the Java app to enable AWT actions";
+            return null;
+        }
+        var text = RunHelperOnce(pid, mode, arg1, arg2, legacy, out error);
+        if (text is not null || legacy || mode != "dump") return text;
+        var retry = RunHelperOnce(pid, mode, null, null, true, out var retryError);
+        if (retry is not null)
+        {
+            lock (Gate) { LegacyHelperByPid[pid] = true; }
+            Log.Warn("awt: legacy helper protocol worked for this JVM; dumps use it from now on", new { pid });
+            error = null;
+            return retry;
+        }
+        error = retryError ?? error;
+        return null;
+    }
+
+    private static string? RunHelperOnce(int pid, string mode, string? arg1, string? arg2, bool legacyOptions, out string? error)
     {
         error = null;
         var stopwatch = Stopwatch.StartNew();
@@ -309,9 +342,11 @@ public static class JavaAwt
             }
 
             outFile = Path.Combine(Path.GetTempPath(), $"mrc-awt-{pid}-{Guid.NewGuid():N}.json");
-            var options = outFile + "\u0001" + mode +
-                          (arg1 is null ? "" : "\u0001" + arg1) +
-                          (arg2 is null ? "" : "\u0001" + arg2);
+            var options = legacyOptions
+                ? outFile
+                : outFile + "\u0001" + mode +
+                  (arg1 is null ? "" : "\u0001" + arg1) +
+                  (arg2 is null ? "" : "\u0001" + arg2);
 
             var psi = new ProcessStartInfo(javaExe)
             {
