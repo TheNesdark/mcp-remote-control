@@ -577,7 +577,7 @@ export function registerAgentCuaTools(
       "before Buscar in Genoma search panels) / selectTab / openLeaf / chain (semicolon-separated). " +
       "operation=add hot-adds one component into a Genoma container " +
       "(parent_awt_index + component), remove takes it back out (awt_index), and setProp changes " +
-      "text/visible/enabled of a live component — all temporary and reversible, no app rebuild. " +
+      "text/visible/enabled/width/height/size of a live component — all temporary and reversible, no app rebuild. " +
       "Requires confirm: true.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),

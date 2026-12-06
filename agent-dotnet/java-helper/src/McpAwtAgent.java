@@ -834,8 +834,23 @@ public class McpAwtAgent {
             c.setVisible(Boolean.parseBoolean(value.trim()));
         } else if ("enabled".equals(key)) {
             c.setEnabled(Boolean.parseBoolean(value.trim()));
+        } else if ("width".equals(key) || "height".equals(key) || "size".equals(key)) {
+            java.awt.Dimension pref = c.getPreferredSize();
+            int w = pref.width;
+            int h = pref.height;
+            if ("width".equals(key)) {
+                w = parseInt(value.trim(), -1);
+            } else if ("height".equals(key)) {
+                h = parseInt(value.trim(), -1);
+            } else {
+                String[] wh = value.trim().toLowerCase().split("x|,", -1);
+                if (wh.length == 2) { w = parseInt(wh[0], -1); h = parseInt(wh[1], -1); }
+            }
+            if (w <= 0 || h <= 0) { fail("bad size value: " + value); return; }
+            c.setPreferredSize(new java.awt.Dimension(w, h));
+            c.setSize(w, h);
         } else {
-            fail("unknown property: " + key + " (supported: text, visible, enabled)");
+            fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size)");
             return;
         }
         Container parent = c.getParent();
