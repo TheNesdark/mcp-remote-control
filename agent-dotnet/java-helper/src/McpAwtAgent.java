@@ -824,6 +824,8 @@ public class McpAwtAgent {
         String key = propArg.substring(0, eq).trim();
         String value = decodeB64(propArg.substring(eq + 1));
         Component c = rec.comp;
+        int targetW = -1;
+        int targetH = -1;
         if ("text".equals(key)) {
             if (c instanceof AbstractButton) ((AbstractButton) c).setText(value);
             else if (c instanceof JLabel) ((JLabel) c).setText(value);
@@ -847,14 +849,30 @@ public class McpAwtAgent {
                 if (wh.length == 2) { w = parseInt(wh[0], -1); h = parseInt(wh[1], -1); }
             }
             if (w <= 0 || h <= 0) { fail("bad size value: " + value); return; }
-            c.setPreferredSize(new java.awt.Dimension(w, h));
+            java.awt.Dimension dim = new java.awt.Dimension(w, h);
+            c.setPreferredSize(dim);
+            c.setMinimumSize(dim);
+            c.setMaximumSize(dim);
             c.setSize(w, h);
+            targetW = w;
+            targetH = h;
         } else {
             fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size)");
             return;
         }
         Container parent = c.getParent();
-        if (parent != null) { parent.revalidate(); parent.repaint(); }
+        if (parent != null) {
+            parent.revalidate();
+            parent.repaint();
+            // Layouts with fixed cells (MigLayout/grid) restore the old
+            // bounds on revalidate even with min/pref set: re-apply the
+            // requested size at the post-layout position so the resize
+            // is actually visible until the next full layout pass.
+            if (targetW > 0 && (c.getWidth() != targetW || c.getHeight() != targetH)) {
+                c.setBounds(c.getX(), c.getY(), targetW, targetH);
+                c.repaint();
+            }
+        }
         out.println("{\"ok\":true,\"action\":\"setProp\",\"windows\":[],\"nodes\":[]}");
     }
 
