@@ -780,6 +780,19 @@ public class McpAwtAgent {
         }
         pc.revalidate();
         pc.repaint();
+        // Parents with a null/custom layout leave the new component at
+        // 0x0: give it its preferred size pinned to the bottom-right.
+        if (nc.getWidth() == 0 || nc.getHeight() == 0) {
+            java.awt.Dimension pref = nc.getPreferredSize();
+            int pw = Math.max(pref.width, 120);
+            int ph = Math.max(pref.height, 26);
+            int px = Math.max(0, pc.getWidth() - pw - 8);
+            int py = Math.max(0, pc.getHeight() - ph - 8);
+            nc.setBounds(px, py, pw, ph);
+            nc.setVisible(true);
+            pc.revalidate();
+            pc.repaint();
+        }
         int newIndex = -1;
         List<WinRec> after = collectWindows();
         for (WinRec wr : after) {
