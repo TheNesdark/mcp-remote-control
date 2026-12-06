@@ -134,10 +134,20 @@
           ContinueOnError="true" />
     <Warning Condition="!Exists('java-helper/build/mcp-awt-helper.jar')"
              Text="Java AWT helper jar was not built (JDK javac/jar required on PATH); the agent will fall back to the Java Access Bridge for Java windows." />
-    <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar')">
-      <EmbeddedResource Include="$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar"
-                        LogicalName="McpAwtHelper.jar" />
-    </ItemGroup>
   </Target>
+
+  <!--
+    Static include on purpose: items added inside a target run after the
+    resource conversion targets have already read @(EmbeddedResource), so
+    they never reach CSC. The jar must exist before evaluation — the
+    Dockerfile copies it in before publishing, and locally the
+    BuildJavaHelper target above produces it (a clean clone needs a
+    second build, or compile the jar first).
+  -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar"
+                      LogicalName="McpAwtHelper.jar"
+                      Condition="Exists('$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar')" />
+  </ItemGroup>
 
 </Project>

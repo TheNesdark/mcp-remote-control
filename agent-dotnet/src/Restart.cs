@@ -126,11 +126,21 @@ public static class Restart
             lines.Add(":unlocked");
             // Move the running image aside. (Windows allows renaming a running
             // exe, so this succeeds even while the old agent is still alive.)
+            // Retry a few times: right after the watchdog relaunches the old
+            // agent, the fresh image can be transiently locked (AV/indexer),
+            // and a single failed move used to fall through to :busy.
+            lines.Add("set SWAPRETRIES=0");
+            lines.Add(":swapretry");
             lines.Add($"move /y \"{target}\" \"{old}\" >nul 2>&1");
+            lines.Add("if not errorlevel 1 goto swapped");
+            lines.Add("set /a SWAPRETRIES+=1");
+            lines.Add("if %SWAPRETRIES% GEQ 15 goto busy");
+            lines.Add("ping -n 2 127.0.0.1 >nul");
+            lines.Add("goto swapretry");
+            lines.Add(":swapped");
             // If we could not move it aside, do NOT start a second agent that
             // would fight over the name: keep the staged build and let the next
             // restart pick it up.
-            lines.Add("if errorlevel 1 goto busy");
 
             // Put the staged build in place. If this fails (unexpected: nothing
             // should have the file open now), restore the old image and do NOT
