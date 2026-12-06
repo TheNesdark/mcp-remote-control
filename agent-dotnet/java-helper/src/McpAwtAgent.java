@@ -1050,7 +1050,7 @@ public class McpAwtAgent {
         } catch (Throwable t) {
             try {
                 backupRoot.mkdirs();
-                String diag = "delegate=" + delegateClass + " via target loader: "
+                String diag = "delegate=" + p[3] + " via target loader: "
                     + probeVia(p[3], target) + "\nerror=" + causeChain(t) + "\n";
                 if (t.getCause() != null && t.getCause().getMessage() != null) {
                     diag += "causeMsg=" + t.getCause().getMessage() + "\n";
