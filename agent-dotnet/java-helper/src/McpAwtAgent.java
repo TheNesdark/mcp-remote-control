@@ -954,24 +954,37 @@ public class McpAwtAgent {
             fail("instrumentation not available (agent loaded without JVMTI capabilities)");
             return;
         }
-        String[] p = spec.split("\\|", -1);
-        if (p.length != 5) {
-            fail("patchDelegate spec expects class|method|desc|delegateClass|delegateMethod");
-            return;
+        // spec may contain several newline-separated entries
+        // (class|method|desc|delegateClass|delegateMethod), all applied in
+        // ONE retransformation: successive retransform calls always start
+        // from the ORIGINAL bytecode, so patching methods one call at a
+        // time would silently drop earlier patches.
+        final Map<String, String[]> patchByKey = new HashMap<String, String[]>();
+        final List<String> classNames = new ArrayList<String>();
+        for (String rawLine : spec.split("\n", -1)) {
+            String line = rawLine.trim();
+            if (line.length() == 0) continue;
+            String[] p = line.split("\\|", -1);
+            if (p.length != 5) {
+                fail("patchDelegate spec expects class|method|desc|delegateClass|delegateMethod per line");
+                return;
+            }
+            patchByKey.put(p[0] + "#" + p[1] + "#" + p[2],
+                new String[] { p[3].replace('.', '/'), p[4] });
+            if (!classNames.contains(p[0])) classNames.add(p[0]);
         }
-        final String className = p[0];
-        final String methodName = p[1];
-        final String methodDesc = p[2];
-        final String delegateInternal = p[3].replace('.', '/');
-        final String delegateMethod = p[4];
+        if (patchByKey.isEmpty()) { fail("patchDelegate spec is empty"); return; }
+        final String className = classNames.get(0);
         final List<Class<?>> targets = new ArrayList<Class<?>>();
         for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
-            if (c.getName().equals(className)) targets.add(c);
+            if (patchByKey.keySet().stream().anyMatch(k -> k.startsWith(c.getName() + "#"))) {
+                targets.add(c);
+            }
         }
-        if (targets.isEmpty()) { fail("class not loaded: " + className); return; }
+        if (targets.isEmpty()) { fail("none of the classes are loaded: " + classNames); return; }
         for (Class<?> t : targets) {
             if (!INSTRUMENTATION.isModifiableClass(t)) {
-                fail("class is not modifiable: " + className + " loader=" + t.getClassLoader());
+                fail("class is not modifiable: " + t.getName() + " loader=" + t.getClassLoader());
                 return;
             }
         }
@@ -983,9 +996,11 @@ public class McpAwtAgent {
             public byte[] transform(ClassLoader loader, String cn, Class<?> c,
                     ProtectionDomain pd, byte[] buf) {
                 if (c == null || !targets.contains(c)) return null;
+                final File classBackup = new File(backupRoot,
+                    c.getName().replace('.', File.separatorChar) + ".class");
                 try {
-                    backupFile.getParentFile().mkdirs();
-                    Files.write(backupFile.toPath(), buf);
+                    classBackup.getParentFile().mkdirs();
+                    Files.write(classBackup.toPath(), buf);
                 } catch (Throwable ignored) {
                 }
                 ClassReader cr = new ClassReader(buf);
@@ -1001,7 +1016,11 @@ public class McpAwtAgent {
                     public MethodVisitor visitMethod(int acc, String name, String desc,
                             String sig, String[] exc) {
                         MethodVisitor mv = super.visitMethod(acc, name, desc, sig, exc);
-                        if (!methodName.equals(name) || !methodDesc.equals(desc)) return mv;
+                        final String[] deleg =
+                            patchByKey.get(c.getName() + "#" + name + "#" + desc);
+                        if (deleg == null) return mv;
+                        final String delegateInternal = deleg[0];
+                        final String delegateMethod = deleg[1];
                         int argSlots = 0;
                         for (Type t : Type.getArgumentTypes(desc)) argSlots += t.getSize();
                         final int neededLocals =
@@ -1045,7 +1064,7 @@ public class McpAwtAgent {
                 try {
                     DefiningLoader child = new DefiningLoader(c.getClassLoader());
                     child.def(className, patched);
-                    Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
+                    Files.write(new File(backupRoot, "diag.txt").toPath(),
                         ("childDefine=OK cn=" + cn + "\n").getBytes(StandardCharsets.UTF_8),
                         java.nio.file.StandardOpenOption.CREATE,
                         java.nio.file.StandardOpenOption.APPEND);
@@ -1053,7 +1072,7 @@ public class McpAwtAgent {
                     try {
                         java.io.StringWriter sw2 = new java.io.StringWriter();
                         t.printStackTrace(new PrintWriter(sw2));
-                        Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
+                        Files.write(new File(backupRoot, "diag.txt").toPath(),
                             ("childDefine=FAIL cn=" + cn + " err=" + causeChain(t) + "\nstack=\n" + sw2.toString())
                                 .getBytes(StandardCharsets.UTF_8),
                             java.nio.file.StandardOpenOption.CREATE,
@@ -1062,9 +1081,9 @@ public class McpAwtAgent {
                     }
                 }
                 try {
-                    File patchedFile = new File(backupFile.getParentFile().getParentFile(),
+                    File patchedFile = new File(backupRoot,
                         "patched" + File.separator
-                            + className.replace('.', File.separatorChar) + ".class");
+                            + c.getName().replace('.', File.separatorChar) + ".class");
                     patchedFile.getParentFile().mkdirs();
                     Files.write(patchedFile.toPath(), patched);
                 } catch (Throwable ignored) {
@@ -1078,8 +1097,10 @@ public class McpAwtAgent {
         } catch (Throwable t) {
             try {
                 backupRoot.mkdirs();
-                String diag = "delegate=" + p[3] + " via target loader: "
-                    + probeVia(p[3], targets.get(0)) + "\nerror=" + causeChain(t) + "\n";
+                String firstDelegate =
+                    patchByKey.values().iterator().next()[0].replace('/', '.');
+                String diag = "delegate=" + firstDelegate + " via target loader: "
+                    + probeVia(firstDelegate, targets.get(0)) + "\nerror=" + causeChain(t) + "\n";
                 if (t.getCause() != null && t.getCause().getMessage() != null) {
                     diag += "causeMsg=" + t.getCause().getMessage() + "\n";
                 }
@@ -1103,7 +1124,7 @@ public class McpAwtAgent {
             loaders.append(t.getClassLoader());
         }
         out.println("{\"ok\":true,\"action\":\"patchDelegate\",\"class\":"
-            + jsonString(className) + ",\"method\":" + jsonString(methodName)
+            + jsonString(className) + ",\"methods\":" + patchByKey.size()
             + ",\"count\":" + targets.size()
             + ",\"loaders\":" + jsonString(loaders.toString())
             + ",\"backup\":" + jsonString(backupFile.getAbsolutePath())
@@ -1283,11 +1304,22 @@ public class McpAwtAgent {
             }
             if (empacado == 1) {
                 String idLlamada = loadedLlamadaId(self, txtNo);
-                String sql = "UPDATE g_llamadas SET Id_TipoServicio='" + idServicio
-                    + "', Numero='" + escSql(numero)
-                    + "', NbrePersonaContesta='" + escSql(recibe)
-                    + "', Detalle='" + escSql(detalle)
-                    + "' WHERE Id=" + idLlamada + " AND Id_Persona='" + idPersona + "'";
+                String sql = readSqlTemplate("llamadas-update.sqltpl");
+                if (sql != null) {
+                    sql = sql.replace("{idServicio}", idServicio)
+                        .replace("{numero}", escSql(numero))
+                        .replace("{recibe}", escSql(recibe))
+                        .replace("{detalle}", escSql(detalle))
+                        .replace("{idLlamada}", idLlamada)
+                        .replace("{idPersona}", idPersona);
+                    dlog.append("usando plantilla llamadas-update.sqltpl\n");
+                } else {
+                    sql = "UPDATE g_llamadas SET Id_TipoServicio='" + idServicio
+                        + "', Numero='" + escSql(numero)
+                        + "', NbrePersonaContesta='" + escSql(recibe)
+                        + "', Detalle='" + escSql(detalle)
+                        + "' WHERE Id=" + idLlamada + " AND Id_Persona='" + idPersona + "'";
+                }
                 Object rowsUpd = inv(consultas, "ejecutaSQLUpdate", sql);
                 dlog.append("UPDATE idLlamada=").append(idLlamada).append(" rows=")
                     .append(rowsUpd).append(" sql=").append(sql).append("\n");
@@ -1405,6 +1437,20 @@ public class McpAwtAgent {
             dlog.append("ERROR ").append(causeChain(t)).append("\n").append(sw.toString());
             delegateLog(dlog.toString());
             throw new RuntimeException("mcpLlamadasAgregarFila: " + causeChain(t), t);
+        }
+    }
+
+    // Optional hot-editable SQL template (no redeploy needed to tweak it):
+    // %TEMP%\mrc-hotpatch-backups\<name>, one SQL statement.
+    private static String readSqlTemplate(String name) {
+        try {
+            File f = new File(new File(System.getProperty("java.io.tmpdir"),
+                "mrc-hotpatch-backups"), name);
+            if (!f.isFile()) return null;
+            String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+            return s.length() == 0 ? null : s;
+        } catch (Throwable t) {
+            return null;
         }
     }
 

@@ -64,6 +64,7 @@ interface CuaArgsBag {
   method_desc?: string;
   delegate_class?: string;
   delegate_method?: string;
+  patches?: string;
   path?: string;
   spec?: unknown;
   component?: unknown;
@@ -630,6 +631,7 @@ export function registerAgentCuaTools(
       class_name: z.string().optional().describe("hotpatch: fully-qualified loaded class, e.g. General.Llamadas."),
       method_name: z.string().optional().describe("hotpatch: method to replace, e.g. grabarRegistro."),
       method_desc: z.string().optional().describe("hotpatch: JVM descriptor (default ()V). Only zero-arg void methods are supported for delegation."),
+      patches: z.string().optional().describe("hotpatch: several entries in ONE retransformation, newline-separated class|method|desc|delegateClass|delegateMethod (required when patching more than one method of a class, otherwise later patches would drop earlier ones)."),
       delegate_class: z.string().optional().describe("hotpatch: static helper class in the MCP agent, e.g. McpAwtAgent."),
       delegate_method: z.string().optional().describe("hotpatch: static helper method, signature (Object, Object[]) -> void."),
       path: z.string().optional().describe("hotpatch: backup base dir on the target machine (default %TEMP%\\mrc-hotpatch-backups). hotpatchRestore: backup dir returned by hotpatch."),
@@ -646,8 +648,8 @@ export function registerAgentCuaTools(
       if ((args.operation === "remove" || args.operation === "setProp") && args.awt_index === undefined)
         return `${args.operation} requires awt_index`;
       if (args.operation === "setProp" && !args.property) return "setProp requires property";
-      if (args.operation === "hotpatch" && (!args.class_name || !args.method_name || !args.delegate_class || !args.delegate_method))
-        return "hotpatch requires class_name, method_name, delegate_class and delegate_method";
+      if (args.operation === "hotpatch" && !args.patches && (!args.class_name || !args.method_name || !args.delegate_class || !args.delegate_method))
+        return "hotpatch requires class_name, method_name, delegate_class and delegate_method (or patches)";
       if (args.operation === "hotpatchRestore" && !args.path)
         return "hotpatchRestore requires path (backup dir returned by hotpatch)";
       return null;

@@ -1497,18 +1497,22 @@ public static class Cua
             }
             case "hotpatch":
             {
-                var className = Fs.ReadString(p, "class_name")
-                    ?? throw new InvalidOperationException("hotpatch requires class_name");
-                var methodName = Fs.ReadString(p, "method_name")
-                    ?? throw new InvalidOperationException("hotpatch requires method_name");
+                var patches = Fs.ReadString(p, "patches");
+                var className = Fs.ReadString(p, "class_name") ?? "";
+                var methodName = Fs.ReadString(p, "method_name") ?? "";
                 var methodDesc = Fs.ReadString(p, "method_desc") ?? "()V";
-                var delegateClass = Fs.ReadString(p, "delegate_class")
-                    ?? throw new InvalidOperationException("hotpatch requires delegate_class");
-                var delegateMethod = Fs.ReadString(p, "delegate_method")
-                    ?? throw new InvalidOperationException("hotpatch requires delegate_method");
+                var delegateClass = Fs.ReadString(p, "delegate_class") ?? "";
+                var delegateMethod = Fs.ReadString(p, "delegate_method") ?? "";
+                if (string.IsNullOrEmpty(patches)
+                    && (className.Length == 0 || methodName.Length == 0
+                        || delegateClass.Length == 0 || delegateMethod.Length == 0))
+                    throw new InvalidOperationException(
+                        "hotpatch requires class_name, method_name, delegate_class and delegate_method (or patches)");
                 var backupPath = Fs.ReadString(p, "path")
                     ?? Path.Combine(Path.GetTempPath(), "mrc-hotpatch-backups");
-                var spec = $"{className}|{methodName}|{methodDesc}|{delegateClass}|{delegateMethod}";
+                var spec = !string.IsNullOrEmpty(patches)
+                    ? patches
+                    : $"{className}|{methodName}|{methodDesc}|{delegateClass}|{delegateMethod}";
                 var (okHp, errHp, backup) = JavaAwt.PatchDelegate(pid, spec, backupPath);
                 if (!okHp) throw new InvalidOperationException(errHp ?? "hotpatch failed");
                 return new Dictionary<string, object?>
