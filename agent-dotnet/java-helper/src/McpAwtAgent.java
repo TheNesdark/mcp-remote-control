@@ -1224,7 +1224,20 @@ public class McpAwtAgent {
     // INSERTs a new g_llamadas row, so editing a loaded call never
     // persisted. This replacement UPDATEs the loaded row (empacado == 1,
     // Id from the grid model) and keeps the original INSERT for new calls.
+    private static void delegateLog(String s) {
+        try {
+            File dir = new File(System.getProperty("java.io.tmpdir"), "mrc-hotpatch-backups");
+            dir.mkdirs();
+            Files.write(new File(dir, "mcp-delegate.log").toPath(),
+                (s + "\n").getBytes(StandardCharsets.UTF_8),
+                java.nio.file.StandardOpenOption.CREATE,
+                java.nio.file.StandardOpenOption.APPEND);
+        } catch (Throwable ignored) {
+        }
+    }
+
     public static void mcpLlamadasGrabarRegistro(Object self, Object[] args) {
+        StringBuilder dlog = new StringBuilder("--- grabarRegistro delegate ---\n");
         try {
             Object frm = gf(self, "frmPersona");
             inv(frm, "grabar");
@@ -1239,6 +1252,10 @@ public class McpAwtAgent {
             String recibe = String.valueOf(inv(gf(self, "txtRecibeLlamada"), "getText"));
             String detalle = String.valueOf(inv(gf(self, "txtDetalle"), "getText"));
             String idPersona = String.valueOf(inv(frm, "getIdPersona"));
+            dlog.append("empacado=").append(empacado).append(" sel=").append(sel)
+                .append(" idServicio=").append(idServicio).append(" idPersona=").append(idPersona)
+                .append(" numero=").append(numero).append(" recibe=").append(recibe)
+                .append(" detalle=").append(detalle).append("\n");
             Object txtNo = null;
             try {
                 txtNo = Class.forName("Acceso.Principal").getField("txtNo").get(null);
@@ -1251,7 +1268,9 @@ public class McpAwtAgent {
                     + "', NbrePersonaContesta='" + escSql(recibe)
                     + "', Detalle='" + escSql(detalle)
                     + "' WHERE Id=" + idLlamada + " AND Id_Persona='" + idPersona + "'";
-                inv(consultas, "ejecutaSQLUpdate", sql);
+                Object rowsUpd = inv(consultas, "ejecutaSQLUpdate", sql);
+                dlog.append("UPDATE idLlamada=").append(idLlamada).append(" rows=")
+                    .append(rowsUpd).append(" sql=").append(sql).append("\n");
             } else {
                 java.text.SimpleDateFormat fmt =
                     (java.text.SimpleDateFormat) gf(xmt, "formatoAMDH24");
@@ -1268,11 +1287,18 @@ public class McpAwtAgent {
                     + escSql(recibe) + "','" + escSql(detalle) + "','" + fecha
                     + "','" + idUsu + "','" + escSql(login) + "')";
                 String newId = String.valueOf(inv(consultas, "ejecutarSQLId", sql));
+                dlog.append("INSERT newId=").append(newId).append(" sql=").append(sql).append("\n");
                 if (txtNo != null) inv(txtNo, "setText", newId);
             }
             inv(consultas, "cerrarConexionBd");
             inv(self, "mActulizarFechaFaltante");
+            dlog.append("OK\n");
+            delegateLog(dlog.toString());
         } catch (Throwable t) {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            t.printStackTrace(new PrintWriter(sw));
+            dlog.append("ERROR ").append(causeChain(t)).append("\n").append(sw.toString());
+            delegateLog(dlog.toString());
             throw new RuntimeException("mcpLlamadasGrabarRegistro: " + causeChain(t), t);
         }
     }
