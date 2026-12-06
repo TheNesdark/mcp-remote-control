@@ -1042,8 +1042,10 @@ public class McpAwtAgent {
                         java.nio.file.StandardOpenOption.APPEND);
                 } catch (Throwable t) {
                     try {
+                        java.io.StringWriter sw2 = new java.io.StringWriter();
+                        t.printStackTrace(new PrintWriter(sw2));
                         Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
-                            ("childDefine=FAIL cn=" + cn + " err=" + causeChain(t) + "\n")
+                            ("childDefine=FAIL cn=" + cn + " err=" + causeChain(t) + "\nstack=\n" + sw2.toString())
                                 .getBytes(StandardCharsets.UTF_8),
                             java.nio.file.StandardOpenOption.CREATE,
                             java.nio.file.StandardOpenOption.APPEND);
@@ -1072,8 +1074,13 @@ public class McpAwtAgent {
                 if (t.getCause() != null && t.getCause().getMessage() != null) {
                     diag += "causeMsg=" + t.getCause().getMessage() + "\n";
                 }
+                java.io.StringWriter sw = new java.io.StringWriter();
+                t.printStackTrace(new PrintWriter(sw));
+                diag += "stack=\n" + sw.toString();
                 Files.write(new File(backupRoot, "diag.txt").toPath(),
-                    diag.getBytes(StandardCharsets.UTF_8));
+                    diag.getBytes(StandardCharsets.UTF_8),
+                    java.nio.file.StandardOpenOption.CREATE,
+                    java.nio.file.StandardOpenOption.APPEND);
             } catch (Throwable ignored) {
             }
             fail("retransform failed for " + className + ": " + causeChain(t));
