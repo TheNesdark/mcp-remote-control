@@ -985,8 +985,11 @@ public class McpAwtAgent {
                 } catch (Throwable ignored) {
                 }
                 ClassReader cr = new ClassReader(buf);
-                ClassWriter cw = new ClassWriter(cr,
-                    ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+                // COMPUTE_MAXS only: original StackMap frames of untouched
+                // methods are preserved (recomputing all frames can fail
+                // verification on large legacy classes); the replacement
+                // body is straight-line code and needs no frames.
+                ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
                 ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
                     @Override
                     public MethodVisitor visitMethod(int acc, String name, String desc,
@@ -1026,7 +1029,16 @@ public class McpAwtAgent {
                     }
                 };
                 cr.accept(cv, 0);
-                return cw.toByteArray();
+                byte[] patched = cw.toByteArray();
+                try {
+                    File patchedFile = new File(backupFile.getParentFile().getParentFile(),
+                        "patched" + File.separator
+                            + className.replace('.', File.separatorChar) + ".class");
+                    patchedFile.getParentFile().mkdirs();
+                    Files.write(patchedFile.toPath(), patched);
+                } catch (Throwable ignored) {
+                }
+                return patched;
             }
         };
         INSTRUMENTATION.addTransformer(transformer, true);
