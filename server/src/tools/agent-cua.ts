@@ -573,8 +573,9 @@ export function registerAgentCuaTools(
       "the SUMINISTRO internal frame when it is open, otherwise the main frame — or removes it " +
       "(operation=hide). The panel is data-driven: pass spec {host, components:[{type: label|field|button|" +
       "checkbox, name, text, action:{kind, arg}}]} to build your own buttons/fields at runtime, with " +
-      "actions clickText / setField (AccName=value or =@fieldName) / selectTab / openLeaf / chain " +
-      "(semicolon-separated). operation=add hot-adds one component into a Genoma container " +
+      "actions clickText / setField (AccName=value or =@fieldName) / commit (focus+Enter a field, needed " +
+      "before Buscar in Genoma search panels) / selectTab / openLeaf / chain (semicolon-separated). " +
+      "operation=add hot-adds one component into a Genoma container " +
       "(parent_awt_index + component), remove takes it back out (awt_index), and setProp changes " +
       "text/visible/enabled of a live component — all temporary and reversible, no app rebuild. " +
       "Requires confirm: true.",

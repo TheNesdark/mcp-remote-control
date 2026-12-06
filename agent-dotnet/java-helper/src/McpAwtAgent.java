@@ -715,6 +715,25 @@ public class McpAwtAgent {
                 }
                 return setFieldByAccName(acc, val) ? "Campo " + acc + ": OK" : "Campo no encontrado: " + acc;
             }
+            if ("commit".equals(k)) {
+                // Focus the field and press Enter: several Genoma search
+                // fields only commit their value to the search bean on
+                // Enter/focusLost, so a programmatic setText alone leaves
+                // the Buscar button searching with the previous term.
+                for (WinRec wr : collectWindows()) {
+                    for (Rec r : wr.recs) {
+                        if (r.comp instanceof javax.swing.text.JTextComponent
+                                && !(r.comp instanceof JPasswordField)
+                                && a.equalsIgnoreCase(cleanText(accNameOf(r.comp)))) {
+                            r.comp.requestFocusInWindow();
+                            try { Thread.sleep(150); } catch (Throwable ignored) { }
+                            pressEnterKey();
+                            return "Commit: " + a;
+                        }
+                    }
+                }
+                return "Sin campo: " + a;
+            }
             if ("selectTab".equals(k)) {
                 return selectTabByTitle(a) ? "Pestaña: " + a : "Sin pestaña: " + a;
             }
