@@ -124,6 +124,12 @@ public static class Restart
             lines.Add("ping -n 2 127.0.0.1 >nul");
             lines.Add("goto waitpid");
             lines.Add(":unlocked");
+            // A watchdog (same image name) may have relaunched the old agent
+            // while this script was starting: stop every instance of the
+            // image so the swap below is not racing a fresh launch. The
+            // relaunch section starts the new build (and its watchdog).
+            lines.Add($"taskkill /f /im {Path.GetFileName(target)} >nul 2>&1");
+            lines.Add("ping -n 2 127.0.0.1 >nul");
             // Move the running image aside. (Windows allows renaming a running
             // exe, so this succeeds even while the old agent is still alive.)
             // Retry a few times: right after the watchdog relaunches the old

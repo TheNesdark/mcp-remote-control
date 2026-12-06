@@ -112,8 +112,9 @@
     component tree (see JavaAwt.cs). Building it needs a JDK on PATH
     (javac + jar); without one the build warns and ships without the
     helper, and JavaAwt falls back to the Java Access Bridge alone.
-    The attach launcher is compiled for Java 11+ (jdk.attach module);
-    the in-target agent is compiled for Java 8.
+    Both Java classes compile for Java 8 (the launcher is reflective:
+    the runtime adds the jdk.attach module on JDK 9+ and tools.jar
+    on Java 8).
   -->
   <PropertyGroup>
     <JavaHelperJavac Condition="'$(JavaHelperJavac)'==''">javac</JavaHelperJavac>
@@ -126,7 +127,7 @@
           Command="$(JavaHelperJavac) --release 8 -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAgent.java&quot;"
           ContinueOnError="true" />
     <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
-          Command="$(JavaHelperJavac) --release 11 --add-modules jdk.attach -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAttach.java&quot;"
+          Command="$(JavaHelperJavac) --release 8 -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAttach.java&quot;"
           ContinueOnError="true" />
     <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
           Condition="Exists('$(MSBuildThisFileDirectory)java-helper/build/classes/McpAwtAgent.class')"

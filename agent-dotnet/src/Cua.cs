@@ -436,25 +436,54 @@ public static class Cua
             var hit = nodes.FirstOrDefault(n =>
                 (name is null || n.Name.Contains(name, StringComparison.OrdinalIgnoreCase)) &&
                 n.Width > 0 && n.Height > 0);
-            var present = hit is not null;
+            // The bridge misses custom containers entirely (OutlookBar tabs,
+            // painted panels): check the AWT tree too (cached, so polling
+            // stays cheap).
+            AwtNode? awtHit = null;
+            if (hit is null && name is not null)
+            {
+                try
+                {
+                    awtHit = JavaAwt.Find(hwnd, Win32.PidOf(hwnd.ToInt64()), name, null, null, 1)
+                        .FirstOrDefault(n => n.Width > 0 && n.Height > 0);
+                }
+                catch (Exception) { }
+            }
+            var present = hit is not null || awtHit is not null;
             if (present != wantGone)
             {
-                return new Dictionary<string, object?>
-                {
-                    ["ok"] = true,
-                    ["present"] = present,
-                    ["waited_ms"] = (int)(timeoutMs - (deadline - Environment.TickCount64)),
-                    ["element"] = hit is null ? null : new Dictionary<string, object?>
+                object? element = hit is not null
+                    ? new Dictionary<string, object?>
                     {
                         ["name"] = hit.Name,
                         ["role"] = hit.Role,
                         ["index"] = hit.Index,
                         ["path"] = hit.Path,
+                        ["via"] = "jab",
                         ["bounds"] = new Dictionary<string, object?>
                         {
                             ["x"] = hit.X, ["y"] = hit.Y, ["width"] = hit.Width, ["height"] = hit.Height,
                         },
-                    },
+                    }
+                    : awtHit is null ? null : new Dictionary<string, object?>
+                    {
+                        ["name"] = awtHit.DisplayName,
+                        ["role"] = awtHit.AccRole,
+                        ["index"] = awtHit.Index,
+                        ["awt_index"] = awtHit.Index,
+                        ["path"] = awtHit.Path,
+                        ["via"] = "awt",
+                        ["bounds"] = new Dictionary<string, object?>
+                        {
+                            ["x"] = awtHit.X, ["y"] = awtHit.Y, ["width"] = awtHit.Width, ["height"] = awtHit.Height,
+                        },
+                    };
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true,
+                    ["present"] = present,
+                    ["waited_ms"] = (int)(timeoutMs - (deadline - Environment.TickCount64)),
+                    ["element"] = element,
                 };
             }
             if (Environment.TickCount64 >= deadline)
@@ -839,6 +868,7 @@ public static class Cua
                             ["y"] = awtNode.Y + awtNode.Height / 2,
                         },
                         ["index"] = awtNode.Index,
+                        ["awt_index"] = awtNode.Index,
                         ["actionable"] = IsActionableRole(awtNode.AccRole),
                         ["showing"] = awtNode.Showing,
                     };
@@ -910,6 +940,35 @@ public static class Cua
     private static Dictionary<string, object?> InvokeElement(JsonElement p)
     {
         RequireConfirm(p, "invoke");
+
+        // AWT node (from find_element via awt): press it inside the target
+        // JVM (doClick / tree-row activation), which also reaches custom
+        // containers the bridge cannot see at all.
+        var awtIndex = Fs.ReadInt(p, "awt_index");
+        if (awtIndex is not null)
+        {
+            var ah = ResolveHwnd(p);
+            var apid = Win32.PidOf(ah.ToInt64());
+            var nodes = JavaAwt.ReadTree(ah, apid, out var aerr);
+            if (awtIndex.Value < 0 || awtIndex.Value >= nodes.Count)
+                throw new InvalidOperationException(
+                    $"awt_index {awtIndex.Value} out of range ({nodes.Count} AWT nodes; {aerr ?? "re-run get_window_state"})");
+            var anode = nodes[awtIndex.Value];
+            var (okA, errA) = JavaAwt.Invoke(ah, apid, anode);
+            if (okA)
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true,
+                    ["via"] = "awt",
+                    ["element"] = new Dictionary<string, object?>
+                    {
+                        ["name"] = anode.DisplayName,
+                        ["class_name"] = anode.ClassName,
+                        ["control_type"] = anode.ControlType,
+                    },
+                };
+            throw new InvalidOperationException(errA ?? "AWT invoke failed");
+        }
 
         // Java buttons: the bridge knows their actions, UIA3 does not.
         var jabIndex = Fs.ReadInt(p, "jab_index");
@@ -991,6 +1050,29 @@ public static class Cua
     {
         RequireConfirm(p, "set_value");
         var value = Fs.ReadString(p, "value") ?? throw new InvalidOperationException("set_value requires 'value'");
+
+        // AWT node: write inside the target JVM (text field setText, combo
+        // selection by item text), for components the bridge cannot see.
+        var awtIndex = Fs.ReadInt(p, "awt_index");
+        if (awtIndex is not null)
+        {
+            var ah = ResolveHwnd(p);
+            var apid = Win32.PidOf(ah.ToInt64());
+            var nodes = JavaAwt.ReadTree(ah, apid, out var aerr);
+            if (awtIndex.Value < 0 || awtIndex.Value >= nodes.Count)
+                throw new InvalidOperationException(
+                    $"awt_index {awtIndex.Value} out of range ({nodes.Count} AWT nodes; {aerr ?? "re-run get_window_state"})");
+            var anode = nodes[awtIndex.Value];
+            var (okA, errA) = JavaAwt.SetText(ah, apid, anode, value);
+            if (okA)
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true,
+                    ["via"] = "awt",
+                    ["chars"] = value.Length,
+                };
+            throw new InvalidOperationException(errA ?? "AWT set_text failed");
+        }
 
         // A Java field is addressed by its index in the bridge tree: UIA3
         // cannot see Swing at all, so there is no element to resolve first.
@@ -1149,7 +1231,40 @@ public static class Cua
             .Take(maxRows)
             .ToList();
         if (dataRows.Count == 0)
+        {
+            // 3) Swing JTable through the AWT helper: UIA sees nothing of a
+            // Java grid, but the helper reads the table model directly.
+            var jhwnd = new IntPtr(root.Properties.NativeWindowHandle.ValueOrDefault.ToInt64());
+            if (jhwnd != IntPtr.Zero && IsJavaWindow(root))
+            {
+                var jpid = root.Properties.ProcessId.ValueOrDefault;
+                var tableNode = JavaAwt.FindFirstTable(jhwnd, jpid);
+                if (tableNode is not null)
+                {
+                    var t = JavaAwt.ReadTable(jhwnd, jpid, tableNode, maxRows, out _);
+                    if (t is not null)
+                    {
+                        var awtRows = new List<List<string>>();
+                        foreach (var row in t.Rows)
+                        {
+                            if (awtRows.Count * Math.Max(1, t.Columns.Count) >= maxCells) break;
+                            awtRows.Add(row.Take(maxCells).ToList());
+                        }
+                        return new Dictionary<string, object?>
+                        {
+                            ["ok"] = true,
+                            ["via"] = "awt-table",
+                            ["columns"] = t.Columns,
+                            ["row_count"] = t.RowCount,
+                            ["returned_rows"] = awtRows.Count,
+                            ["truncated"] = t.Truncated || awtRows.Count < t.Rows.Count,
+                            ["rows"] = awtRows,
+                        };
+                    }
+                }
+            }
             throw new InvalidOperationException("the element exposes neither a GridPattern nor row-like children; try get_window_state");
+        }
 
         var fallbackRows = new List<List<string>>();
         foreach (var row in dataRows)

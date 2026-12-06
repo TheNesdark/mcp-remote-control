@@ -1,52 +1,94 @@
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.Window;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.lang.reflect.InvocationTargetException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import javax.accessibility.AccessibleContext;
+import javax.swing.AbstractButton;
+import javax.swing.JComboBox;
 import javax.swing.JPasswordField;
+import javax.swing.JTable;
+import javax.swing.JTextField;
+import javax.swing.JTree;
 import javax.swing.SwingUtilities;
+import javax.swing.table.TableModel;
+import javax.swing.tree.TreePath;
 
 /**
- * Read-only AWT tree walker, loaded into a running JVM through the Attach API
+ * Read-only AWT tree walker (plus the small set of actions the CUA tools
+ * need), loaded into a running JVM through the Attach API
  * (see McpAwtAttach). It exists because the Java Access Bridge only exposes
- * the AccessibleContext hierarchy: custom Swing containers (OutlookBar tabs,
- * hand-painted panels) report zero accessible children while their AWT
- * component tree is perfectly normal. Walking Container.getComponents() on
- * the EDT sees the real components, with their real text and screen bounds.
+ * the AccessibleContext hierarchy: custom Swing containers (OutlookBar
+ * tabs, hand-painted panels) report zero accessible children while their
+ * AWT component tree is perfectly normal. Walking Container.getComponents()
+ * on the EDT sees the real components, with their real text and bounds.
  *
- * Output is one JSON document (UTF-8) at the path given as the agent option:
- * windows[] plus a flat nodes[] list, each node tagged with its window index.
- * Password field contents are never written out.
+ * Agent option format (loadAgent options): outFile [\u0001 mode [\u0001 arg1
+ * [\u0001 arg2]]] where mode is dump (default), invoke, setText, or table.
+ * invoke/setText/table take arg1 = flat node index within the window given
+ * by arg2... see below: arg1 is "windowOrdinal:flatIndex" for invoke and
+ * setText (setText arg2 is the base64 value), and "windowOrdinal:flatIndex:
+ * maxRows" for table. Output is one JSON document (UTF-8).
+ * Password field contents are never written out, and the only mutations
+ * are the controller-requested button presses, text writes, combo
+ * selections and tree-row activations the CUA tools explicitly ask for.
  */
 public class McpAwtAgent {
+    private static final int MAX_NODES = 8000;
     private static PrintWriter out;
-    private static int windowIndex;
-    private static int nodes;
+
+    private static class Rec {
+        Component comp;
+        int treeRow = -1;
+        int depth;
+        String path;
+        int[] bounds;
+    }
+
+    private static class WinRec {
+        int ordinal;
+        Window window;
+        final List<Rec> recs = new ArrayList<Rec>();
+    }
 
     public static void agentmain(final String args) {
+        String[] parts = args.split("\u0001", -1);
+        final String outFile = parts[0];
+        final String mode = parts.length > 1 ? parts[1] : "dump";
+        final String arg1 = parts.length > 2 ? parts[2] : "";
+        final String arg2 = parts.length > 3 ? parts[3] : "";
         try {
             out = new PrintWriter(new OutputStreamWriter(
-                new FileOutputStream(args), StandardCharsets.UTF_8));
-            Runnable dump = new Runnable() {
-                public void run() { dumpAll(); }
+                new FileOutputStream(outFile), StandardCharsets.UTF_8));
+            Runnable job = new Runnable() {
+                public void run() { execute(mode, arg1, arg2); }
             };
             if (SwingUtilities.isEventDispatchThread()) {
-                dump.run();
+                job.run();
             } else {
-                SwingUtilities.invokeAndWait(dump);
+                SwingUtilities.invokeAndWait(job);
             }
             out.flush();
             out.close();
         } catch (Throwable t) {
+            Throwable cause = t instanceof InvocationTargetException && t.getCause() != null
+                ? t.getCause() : t;
             try {
                 if (out == null) {
                     out = new PrintWriter(new OutputStreamWriter(
-                        new FileOutputStream(args), StandardCharsets.UTF_8));
+                        new FileOutputStream(outFile), StandardCharsets.UTF_8));
                 }
-                out.println("{\"error\":" + jsonString(t.getClass().getName() + ": " + t.getMessage()) + ",\"windows\":[],\"nodes\":[]}");
+                out.println("{\"ok\":false,\"error\":"
+                    + jsonString(cause.getClass().getName() + ": " + cause.getMessage())
+                    + ",\"windows\":[],\"nodes\":[]}");
                 out.flush();
                 out.close();
             } catch (Throwable ignored) {
@@ -54,62 +96,310 @@ public class McpAwtAgent {
         }
     }
 
-    private static void dumpAll() {
-        out.println("{\"windows\":[");
-        boolean firstWindow = true;
-        StringBuilder nodeLines = new StringBuilder();
+    private static void execute(String mode, String arg1, String arg2) {
+        List<WinRec> wins = collectWindows();
+        if ("invoke".equals(mode)) {
+            doInvoke(wins, arg1);
+        } else if ("setText".equals(mode)) {
+            String value = arg2.length() == 0 ? ""
+                : new String(Base64.getDecoder().decode(arg2), StandardCharsets.UTF_8);
+            doSetText(wins, arg1, value);
+        } else if ("table".equals(mode)) {
+            doTable(wins, arg1);
+        } else {
+            dumpJson(wins);
+        }
+    }
+
+    // ---- modes ---------------------------------------------------------
+
+    private static void doInvoke(List<WinRec> wins, String arg) {
+        Rec rec = resolve(wins, arg);
+        if (rec == null) { fail("no such node: " + arg); return; }
+        Component c = rec.comp;
+        String action = "none";
+        if (rec.treeRow >= 0 && c instanceof JTree) {
+            JTree tree = (JTree) c;
+            TreePath p = tree.getPathForRow(rec.treeRow);
+            if (p != null) {
+                tree.setSelectionPath(p);
+                tree.scrollPathToVisible(p);
+                tree.requestFocusInWindow();
+                pressEnterKey();
+                action = "tree-select-enter";
+            }
+        } else if (c instanceof AbstractButton) {
+            ((AbstractButton) c).doClick();
+            action = "doClick";
+        } else if (c instanceof JComboBox) {
+            ((JComboBox) c).showPopup();
+            action = "showPopup";
+        } else {
+            int[] b = rec.bounds != null ? rec.bounds : screenBounds(c);
+            if (b[2] > 0 && b[3] > 0 && robotClick(b[0] + b[2] / 2, b[1] + b[3] / 2)) {
+                action = "robot-click";
+            }
+        }
+        out.println("{\"ok\":true,\"action\":" + jsonString(action) + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static void doSetText(List<WinRec> wins, String arg, String value) {
+        Rec rec = resolve(wins, arg);
+        if (rec == null) { fail("no such node: " + arg); return; }
+        Component c = rec.comp;
+        if (c instanceof JComboBox) {
+            JComboBox combo = (JComboBox) c;
+            Object match = null;
+            for (int i = 0; i < combo.getItemCount(); i++) {
+                Object item = combo.getItemAt(i);
+                if (item != null && cleanText(String.valueOf(item)).equalsIgnoreCase(value.trim())) {
+                    match = item;
+                    break;
+                }
+            }
+            if (match == null && combo.isEditable() && combo.getEditor() != null) {
+                combo.getEditor().setItem(value);
+            } else {
+                combo.setSelectedItem(match != null ? match : value);
+            }
+            out.println("{\"ok\":true,\"action\":\"combo-select\",\"windows\":[],\"nodes\":[]}");
+            return;
+        }
+        if (c instanceof javax.swing.text.JTextComponent) {
+            ((javax.swing.text.JTextComponent) c).setText(value);
+            out.println("{\"ok\":true,\"action\":\"setText\",\"windows\":[],\"nodes\":[]}");
+            return;
+        }
+        fail("component does not accept text: " + c.getClass().getName());
+    }
+
+    private static void doTable(List<WinRec> wins, String arg) {
+        String[] p = arg.split(":", -1);
+        int winOrd = p.length > 0 ? parseInt(p[0], -1) : -1;
+        int flat = p.length > 1 ? parseInt(p[1], -1) : -1;
+        int maxRows = p.length > 2 ? parseInt(p[2], 200) : 200;
+        Rec rec = resolve(wins, winOrd, flat);
+        if (rec == null || !(rec.comp instanceof JTable)) {
+            fail("no JTable at node: " + arg);
+            return;
+        }
+        JTable table = (JTable) rec.comp;
+        TableModel model = table.getModel();
+        int cols = model.getColumnCount();
+        int rows = model.getRowCount();
+        int take = Math.min(rows, Math.max(0, maxRows));
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"ok\":true,\"columns\":[");
+        for (int c = 0; c < cols; c++) {
+            if (c > 0) sb.append(",");
+            sb.append(jsonString(cleanText(String.valueOf(model.getColumnName(c)))));
+        }
+        sb.append("],\"rowCount\":").append(rows)
+          .append(",\"truncated\":").append(rows > take)
+          .append(",\"rows\":[");
+        for (int r = 0; r < take; r++) {
+            if (r > 0) sb.append(",");
+            sb.append("[");
+            for (int c = 0; c < cols; c++) {
+                if (c > 0) sb.append(",");
+                Object v = model.getValueAt(r, c);
+                String s = v == null ? "" : String.valueOf(v);
+                if (s.length() > 500) s = s.substring(0, 500);
+                sb.append(jsonString(s));
+            }
+            sb.append("]");
+        }
+        sb.append("],\"windows\":[],\"nodes\":[]}");
+        out.println(sb.toString());
+    }
+
+    // ---- tree collection ------------------------------------------------
+
+    private static List<WinRec> collectWindows() {
+        List<WinRec> wins = new ArrayList<WinRec>();
+        int ord = 0;
         for (Window w : Window.getWindows()) {
             if (!w.isShowing()) continue;
-            int idx = windowIndex++;
-            if (!firstWindow) out.println(",");
-            firstWindow = false;
+            WinRec wr = new WinRec();
+            wr.ordinal = ord++;
+            wr.window = w;
+            collect(w, 1, "", wr);
+            wins.add(wr);
+        }
+        return wins;
+    }
+
+    private static void collect(Component c, int depth, String path, WinRec wr) {
+        if (wr.recs.size() >= MAX_NODES || depth > 40) return;
+        Rec r = new Rec();
+        r.comp = c;
+        r.treeRow = -1;
+        r.depth = depth;
+        r.path = path;
+        r.bounds = screenBounds(c);
+        wr.recs.add(r);
+        if (c instanceof JTree) {
+            JTree tree = (JTree) c;
+            int rows = 0;
+            try {
+                rows = tree.getRowCount();
+            } catch (Throwable ignored) {
+            }
+            for (int row = 0; row < rows; row++) {
+                Rectangle rb = null;
+                try {
+                    rb = tree.getRowBounds(row);
+                } catch (Throwable ignored) {
+                }
+                if (rb == null) continue;
+                Rec tr = new Rec();
+                tr.comp = c;
+                tr.treeRow = row;
+                tr.depth = depth + 1;
+                tr.path = path + "/" + row + "r";
+                int[] tb = r.bounds;
+                tr.bounds = new int[]{tb[0] + rb.x, tb[1] + rb.y, rb.width, rb.height};
+                wr.recs.add(tr);
+            }
+        }
+        if (c instanceof Container) {
+            Component[] kids = ((Container) c).getComponents();
+            for (int i = 0; i < kids.length; i++) {
+                String childPath = path.length() == 0 ? String.valueOf(i) : path + "/" + i;
+                collect(kids[i], depth + 1, childPath, wr);
+            }
+        }
+    }
+
+    private static Rec resolve(List<WinRec> wins, String arg) {
+        String[] p = arg.split(":", -1);
+        int winOrd = p.length > 0 ? parseInt(p[0], -1) : -1;
+        int flat = p.length > 1 ? parseInt(p[1], -1) : -1;
+        return resolve(wins, winOrd, flat);
+    }
+
+    private static Rec resolve(List<WinRec> wins, int winOrd, int flat) {
+        for (WinRec wr : wins) {
+            if (wr.ordinal == winOrd && flat >= 0 && flat < wr.recs.size()) {
+                return wr.recs.get(flat);
+            }
+        }
+        return null;
+    }
+
+    // ---- dump serialization ----------------------------------------------
+
+    private static void dumpJson(List<WinRec> wins) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("{\"windows\":[");
+        boolean firstWin = true;
+        for (WinRec wr : wins) {
+            if (!firstWin) sb.append(",");
+            firstWin = false;
+            Window w = wr.window;
             Point loc;
             try {
                 loc = w.getLocationOnScreen();
             } catch (Throwable t) {
                 loc = new Point(w.getX(), w.getY());
             }
-            out.print("{\"index\":" + idx
-                + ",\"class\":" + jsonString(w.getClass().getName())
-                + ",\"title\":" + jsonString(titleOf(w))
-                + ",\"x\":" + loc.x + ",\"y\":" + loc.y
-                + ",\"width\":" + w.getWidth() + ",\"height\":" + w.getHeight() + "}");
-            dump(w, 1, idx, nodeLines);
+            sb.append("{\"index\":").append(wr.ordinal)
+              .append(",\"class\":").append(jsonString(w.getClass().getName()))
+              .append(",\"title\":").append(jsonString(titleOf(w)))
+              .append(",\"x\":").append(loc.x).append(",\"y\":").append(loc.y)
+              .append(",\"width\":").append(w.getWidth())
+              .append(",\"height\":").append(w.getHeight())
+              .append("}");
         }
-        out.println("],\"nodes\":[" + nodeLines.toString() + "]}");
+        sb.append("],\"nodes\":[");
+        boolean firstNode = true;
+        for (WinRec wr : wins) {
+            for (Rec r : wr.recs) {
+                if (!firstNode) sb.append(",");
+                firstNode = false;
+                boolean isRow = r.treeRow >= 0;
+                String label = isRow ? treeRowLabel((JTree) r.comp, r.treeRow) : "";
+                String accName = label;
+                String accRole = "tree item";
+                String text = label;
+                if (!isRow) {
+                    accName = "";
+                    accRole = "";
+                    try {
+                        AccessibleContext ac = r.comp.getAccessibleContext();
+                        if (ac != null) {
+                            if (ac.getAccessibleName() != null) accName = ac.getAccessibleName();
+                            if (ac.getAccessibleRole() != null) accRole = ac.getAccessibleRole().toString();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    text = textOf(r.comp);
+                }
+                int[] b = r.bounds != null ? r.bounds : screenBounds(r.comp);
+                sb.append("{\"w\":").append(wr.ordinal)
+                  .append(",\"d\":").append(r.depth)
+                  .append(",\"cls\":").append(jsonString(r.comp.getClass().getName()))
+                  .append(",\"name\":").append(jsonString(orEmpty(r.comp.getName())))
+                  .append(",\"path\":").append(jsonString(r.path))
+                  .append(",\"row\":").append(r.treeRow)
+                  .append(",\"text\":").append(jsonString(cleanText(text)))
+                  .append(",\"accName\":").append(jsonString(cleanText(accName)))
+                  .append(",\"accRole\":").append(jsonString(accRole))
+                  .append(",\"x\":").append(b[0]).append(",\"y\":").append(b[1])
+                  .append(",\"width\":").append(b[2]).append(",\"height\":").append(b[3])
+                  .append(",\"visible\":").append(r.comp.isVisible())
+                  .append(",\"showing\":").append(r.comp.isShowing())
+                  .append(",\"enabled\":").append(r.comp.isEnabled())
+                  .append("}");
+            }
+        }
+        sb.append("]}");
+        out.println(sb.toString());
     }
 
-    private static void dump(Component c, int depth, int win, StringBuilder nodesOut) {
-        if (nodes++ > 6000 || depth > 40) return;
-        if (nodesOut.length() > 0) nodesOut.append(",");
-        int[] b = screenBounds(c);
-        String accName = "";
-        String accRole = "";
+    private static String treeRowLabel(JTree tree, int row) {
         try {
-            javax.accessibility.AccessibleContext ac = c.getAccessibleContext();
-            if (ac != null) {
-                if (ac.getAccessibleName() != null) accName = ac.getAccessibleName();
-                if (ac.getAccessibleRole() != null) accRole = ac.getAccessibleRole().toString();
-            }
+            TreePath p = tree.getPathForRow(row);
+            if (p == null) return "";
+            Object last = p.getLastPathComponent();
+            return last == null ? "" : String.valueOf(last);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    // ---- helpers -----------------------------------------------------------
+
+    private static void pressEnterKey() {
+        try {
+            java.awt.Robot robot = new java.awt.Robot();
+            robot.keyPress(java.awt.event.KeyEvent.VK_ENTER);
+            robot.keyRelease(java.awt.event.KeyEvent.VK_ENTER);
         } catch (Throwable ignored) {
         }
-        nodesOut.append("\n{\"w\":").append(win)
-            .append(",\"d\":").append(depth)
-            .append(",\"cls\":").append(jsonString(c.getClass().getName()))
-            .append(",\"name\":").append(jsonString(orEmpty(c.getName())))
-            .append(",\"text\":").append(jsonString(cleanText(textOf(c))))
-            .append(",\"accName\":").append(jsonString(cleanText(accName)))
-            .append(",\"accRole\":").append(jsonString(accRole))
-            .append(",\"x\":").append(b[0]).append(",\"y\":").append(b[1])
-            .append(",\"width\":").append(b[2]).append(",\"height\":").append(b[3])
-            .append(",\"visible\":").append(c.isVisible())
-            .append(",\"showing\":").append(c.isShowing())
-            .append(",\"enabled\":").append(c.isEnabled())
-            .append("}");
-        if (c instanceof Container) {
-            for (Component child : ((Container) c).getComponents()) {
-                dump(child, depth + 1, win, nodesOut);
-            }
+    }
+
+    private static boolean robotClick(int x, int y) {
+        try {
+            java.awt.Robot robot = new java.awt.Robot();
+            robot.mouseMove(x, y);
+            robot.mousePress(java.awt.event.InputEvent.BUTTON1_DOWN_MASK);
+            robot.mouseRelease(java.awt.event.InputEvent.BUTTON1_DOWN_MASK);
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void fail(String message) {
+        out.println("{\"ok\":false,\"error\":" + jsonString(message) + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static int parseInt(String s, int fallback) {
+        try {
+            return Integer.parseInt(s.trim());
+        } catch (Throwable t) {
+            return fallback;
         }
     }
 
@@ -131,7 +421,8 @@ public class McpAwtAgent {
                     x += wp.x;
                     y += wp.y;
                 } catch (Throwable ignored2) {
-                    if (w != null) { x += w.getX(); y += w.getY(); }
+                    x += w.getX();
+                    y += w.getY();
                 }
             }
             return new int[]{x, y, c.getWidth(), c.getHeight()};

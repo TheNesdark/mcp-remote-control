@@ -57,6 +57,7 @@ interface CuaArgsBag {
   to_name?: string;
   to_automation_id?: string;
   jab_index?: number;
+  awt_index?: number;
   /** "off" skips the Java Access Bridge for this call. */
   bridge?: string;
   /** Where to read a value from. */
@@ -308,12 +309,23 @@ export function registerAgentCuaTools(
           "field of a Java match). Java text fields carry no accessible name of their own, so this is the " +
           "reliable handle for them.",
       ),
+    awt_index: z
+      .number()
+      .int()
+      .min(0)
+      .max(8000)
+      .optional()
+      .describe(
+        "Index in the AWT component tree (the 'awt_index' field of an AWT match from find_element). " +
+          "Addresses real Swing components the bridge cannot see (OutlookBar tabs, custom panels, " +
+          "tree rows); invoke presses them inside the target JVM and set_value writes/selects on them.",
+      ),
   };
   const criteriaError = (args: object): string | null => {
     const a = args as Record<string, unknown>;
-    return a.name || a.automation_id || a.class_name || a.control_type || a.jab_index !== undefined
+    return a.name || a.automation_id || a.class_name || a.control_type || a.jab_index !== undefined || a.awt_index !== undefined
       ? null
-      : "provide at least one of name, automation_id, class_name, control_type, jab_index";
+      : "provide at least one of name, automation_id, class_name, control_type, jab_index, awt_index";
   };
 
   registerCuaJobTool(server, hub, audit, {
@@ -342,8 +354,8 @@ export function registerAgentCuaTools(
     description:
       "Activates a control through its UIA pattern (InvokePattern) instead of clicking a point, so it keeps " +
       "working when the window moved or scrolled. Falls back to a real click on the element centre when the " +
-      "control exposes no InvokePattern. Selects the element with the same criteria as agent_cua_find_element. " +
-      "Requires confirm: true.",
+      "control exposes no InvokePattern. Selects the element with the same criteria as agent_cua_find_element; " +
+      "for Java components found via AWT (awt_index) it presses inside the target JVM. Requires confirm: true.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       ...elementCriteria,
@@ -362,8 +374,8 @@ export function registerAgentCuaTools(
     description:
       "Sets the value of a field without stealing focus or clicking it (TextBox.Text, or the generic " +
       "ValuePattern). More reliable than typing character by character. Selects the element with the same " +
-      "criteria as agent_cua_find_element. Java components are activated through the Java Access Bridge " +
-      "(pass jab_index for them). Requires confirm: true.",
+      "criteria as agent_cua_find_element. Java components: pass jab_index (bridge) or awt_index (writes " +
+      "or selects by item text inside the JVM). Requires confirm: true.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       value: z.string().max(4096).describe("Value to write."),
@@ -403,8 +415,9 @@ export function registerAgentCuaTools(
     title: "Read a table/grid as rows of cells (CUA engine)",
     description:
       "Reads a grid or list as rows of cell strings. Uses the UIA GridPattern when the app exposes it " +
-      "(Excel, most datagrids) and falls back to walking DataItem/ListItem children for ListView-style " +
-      "tables. Point it at the table with window_id/pid or narrow it with the element criteria. Read-only.",
+      "(Excel, most datagrids), falls back to walking DataItem/ListItem children for ListView-style " +
+      "tables, and reads Swing JTables through the AWT helper on Java windows. Point it at the table " +
+      "with window_id/pid or narrow it with the element criteria. Read-only.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       ...elementCriteria,

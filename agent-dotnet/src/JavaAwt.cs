@@ -21,7 +21,10 @@ public sealed record AwtNode(
     bool Visible,
     bool Showing,
     bool Enabled,
-    int Index)
+    int Index,
+    int WindowOrdinal,
+    string Path,
+    int TreeRow)
 {
     /// <summary>
     /// What a caller would recognise the element by: the painted text first
@@ -39,6 +42,7 @@ public sealed record AwtNode(
     {
         "push button" => "Button",
         "toggle button" => "Button",
+        "tree item" => "TreeItem",
         "text" or "static text" => "Text",
         "password text" => "Edit",
         "text field" or "editable text" => "Edit",
@@ -63,39 +67,97 @@ public sealed record AwtNode(
     };
 }
 
+/// <summary>A Swing JTable read through the AWT helper.</summary>
+public sealed record AwtTable(
+    List<string> Columns,
+    List<List<string>> Rows,
+    int RowCount,
+    bool Truncated);
+
 /// <summary>
 /// Reads a Java window's real component tree through the AWT hierarchy, by
-/// attaching a small read-only Java agent (java-helper) to the target JVM.
+/// attaching a small Java agent (java-helper) to the target JVM, and drives
+/// components the same way (button press, text write, combo selection,
+/// JTable reads).
 ///
 /// Why: the Java Access Bridge only exposes AccessibleContexts, and custom
 /// Swing containers (OutlookBar tabs, hand-painted panels) report zero
 /// accessible children while their AWT tree is normal. Container.getComponents
 /// walked on the EDT sees those components with their text and screen bounds.
-/// The agent never mutates the application; it only dumps the tree to a file.
 ///
 /// Everything here is best-effort: no JDK, attach disabled, timeout, parse
-/// failure — all of it returns an empty list (and an error string for the
+/// failure — all of it returns an empty result (and an error string for the
 /// caller to surface) so the JAB path remains the fallback.
 /// </summary>
 public static class JavaAwt
 {
     private static readonly object Gate = new();
-    private const int AttachTimeoutMs = 15000;
+    private static readonly Dictionary<(int Pid, long Hwnd), (DateTime Expires, List<AwtNode> Nodes)> Cache = new();
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(2);
+    private const int AttachTimeoutMs = 20000;
 
-    /// <summary>Reads the AWT component tree of one Java window.</summary>
+    private static string? _lastError;
+    private static DateTime? _lastAttachUtc;
+    private static long _lastDurationMs;
+    private static bool _lastOk;
+
+    /// <summary>Snapshot for agent_diagnose: helper, last attach, cache.</summary>
+    public static Dictionary<string, object?> Status()
+    {
+        lock (Gate)
+        {
+            return new Dictionary<string, object?>
+            {
+                ["helperEmbedded"] = HelperEmbedded(),
+                ["helperJar"] = HelperJarPathIfExtracted(),
+                ["lastError"] = _lastError,
+                ["lastAttachUtc"] = _lastAttachUtc?.ToString("o"),
+                ["lastDurationMs"] = _lastDurationMs,
+                ["lastOk"] = _lastOk,
+                ["cacheEntries"] = Cache.Count,
+            };
+        }
+    }
+
+    private static bool HelperEmbedded() =>
+        Assembly.GetExecutingAssembly().GetManifestResourceNames()
+            .Contains("McpAwtHelper.jar");
+
+    private static string? HelperJarPathIfExtracted()
+    {
+        try
+        {
+            var pattern = Path.Combine(Path.GetTempPath(), "mrc-awt-helper-*.jar");
+            return Directory.EnumerateFiles(Path.GetTempPath(), "mrc-awt-helper-*.jar").FirstOrDefault();
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Reads the AWT component tree of one Java window (cached 2 s).</summary>
     public static List<AwtNode> ReadTree(IntPtr hwnd, int pid, out string? error)
     {
         error = null;
         if (pid <= 0) return new List<AwtNode>();
         lock (Gate)
         {
+            var key = (pid, hwnd.ToInt64());
+            if (Cache.TryGetValue(key, out var hit) && hit.Expires > DateTime.UtcNow)
+                return hit.Nodes;
             try
             {
-                return ReadTreeLocked(hwnd, pid, out error);
+                var nodes = ReadTreeLocked(hwnd, pid, out error);
+                if (nodes.Count > 0)
+                    Cache[key] = (DateTime.UtcNow + CacheTtl, nodes);
+                return nodes;
             }
             catch (Exception ex)
             {
                 error = ex.Message;
+                _lastError = ex.Message;
+                _lastOk = false;
                 Log.Warn("awt: tree walk failed", new { pid, error = ex.Message });
                 return new List<AwtNode>();
             }
@@ -104,66 +166,73 @@ public static class JavaAwt
 
     private static List<AwtNode> ReadTreeLocked(IntPtr hwnd, int pid, out string? error)
     {
-        error = null;
-        var jar = EnsureHelperJar(out error);
-        if (jar is null) return new List<AwtNode>();
+        var json = RunHelper(pid, "dump", null, null, out error);
+        if (json is null) return new List<AwtNode>();
+        return ParseTree(json, hwnd, out error);
+    }
 
-        var (javaExe, useModules) = FindJavaExe(pid);
-        if (javaExe is null)
-        {
-            error = "no java executable found for the target JVM";
-            Log.Warn("awt: no java executable for attach", new { pid });
-            return new List<AwtNode>();
-        }
+    /// <summary>Presses a button / activates a tree row / clicks a component.</summary>
+    public static (bool Ok, string? Error) Invoke(IntPtr hwnd, int pid, AwtNode node)
+    {
+        var json = RunHelper(pid, "invoke", $"{node.WindowOrdinal}:{node.Index}", null, out var error);
+        InvalidateCache(pid);
+        return ParseOk(json, error, "invoke");
+    }
 
-        var outFile = Path.Combine(Path.GetTempPath(), $"mrc-awt-{pid}-{Guid.NewGuid():N}.json");
+    /// <summary>Writes text into a field, or selects a combo box item by text.</summary>
+    public static (bool Ok, string? Error) SetText(IntPtr hwnd, int pid, AwtNode node, string value)
+    {
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+        var json = RunHelper(pid, "setText", $"{node.WindowOrdinal}:{node.Index}", b64, out var error);
+        InvalidateCache(pid);
+        return ParseOk(json, error, "setText");
+    }
+
+    /// <summary>Reads a Swing JTable's model rows through the helper.</summary>
+    public static AwtTable? ReadTable(IntPtr hwnd, int pid, AwtNode node, int maxRows, out string? error)
+    {
+        var json = RunHelper(pid, "table", $"{node.WindowOrdinal}:{node.Index}:{Math.Max(0, maxRows)}", null, out error);
+        InvalidateCache(pid);
+        if (json is null) return null;
         try
         {
-            var psi = new ProcessStartInfo(javaExe)
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("ok", out var ok) || !ok.GetBoolean())
             {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            if (useModules) psi.ArgumentList.Add("--add-modules");
-            if (useModules) psi.ArgumentList.Add("jdk.attach");
-            psi.ArgumentList.Add("-cp");
-            psi.ArgumentList.Add(jar);
-            psi.ArgumentList.Add("McpAwtAttach");
-            psi.ArgumentList.Add(pid.ToString());
-            psi.ArgumentList.Add(jar);
-            psi.ArgumentList.Add(outFile);
-
-            using var proc = Process.Start(psi);
-            if (proc is null)
-            {
-                error = "could not start the java attach process";
-                return new List<AwtNode>();
+                error = root.TryGetProperty("error", out var e) ? e.GetString() : "table read failed";
+                return null;
             }
-            if (!proc.WaitForExit(AttachTimeoutMs))
+            var columns = new List<string>();
+            foreach (var c in root.GetProperty("columns").EnumerateArray())
+                columns.Add(c.GetString() ?? "");
+            var rows = new List<List<string>>();
+            foreach (var r in root.GetProperty("rows").EnumerateArray())
             {
-                try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
-                error = $"java attach timed out after {AttachTimeoutMs} ms";
-                Log.Warn("awt: attach timed out", new { pid });
-                return new List<AwtNode>();
+                var row = new List<string>();
+                foreach (var cell in r.EnumerateArray()) row.Add(cell.GetString() ?? "");
+                rows.Add(row);
             }
-            if (!File.Exists(outFile))
-            {
-                var stderr = "";
-                try { stderr = proc.StandardError.ReadToEnd().Trim(); } catch (Exception) { }
-                error = string.IsNullOrEmpty(stderr)
-                    ? $"java attach exited {proc.ExitCode} without output"
-                    : $"java attach failed: {Truncate(stderr, 300)}";
-                Log.Warn("awt: attach produced no tree", new { pid, exit = proc.ExitCode });
-                return new List<AwtNode>();
-            }
-            return ParseTree(File.ReadAllText(outFile, Encoding.UTF8), hwnd, out error);
+            return new AwtTable(columns, rows,
+                root.GetProperty("rowCount").GetInt32(),
+                root.TryGetProperty("truncated", out var t) && t.GetBoolean());
         }
-        finally
+        catch (Exception ex)
         {
-            try { if (File.Exists(outFile)) File.Delete(outFile); } catch (Exception) { }
+            error = ex.Message;
+            return null;
         }
+    }
+
+    /// <summary>First Swing table in the window, if any.</summary>
+    public static AwtNode? FindFirstTable(IntPtr hwnd, int pid)
+    {
+        foreach (var node in ReadTree(hwnd, pid, out _))
+        {
+            if (node.ClassName.Contains("JTable") || node.AccRole == "table")
+                return node;
+        }
+        return null;
     }
 
     /// <summary>Finds AWT components by name/class/control type in one window.</summary>
@@ -190,15 +259,144 @@ public static class JavaAwt
         return hits;
     }
 
+    private static (bool Ok, string? Error) ParseOk(string? json, string? runError, string mode)
+    {
+        if (json is null) return (false, runError ?? $"{mode} failed");
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.TryGetProperty("ok", out var ok) && ok.GetBoolean()) return (true, null);
+            var err = root.TryGetProperty("error", out var e) ? e.GetString() : $"{mode} failed";
+            return (false, err);
+        }
+        catch (Exception ex)
+        {
+            return (false, ex.Message);
+        }
+    }
+
+    private static void InvalidateCache(int pid)
+    {
+        lock (Gate)
+        {
+            foreach (var key in Cache.Keys.Where(k => k.Pid == pid).ToList())
+                Cache.Remove(key);
+        }
+    }
+
+    /// <summary>
+    /// Runs the attach launcher for one helper command and returns the JSON
+    /// it wrote, or null (with error) when attaching was not possible.
+    /// </summary>
+    private static string? RunHelper(int pid, string mode, string? arg1, string? arg2, out string? error)
+    {
+        error = null;
+        var stopwatch = Stopwatch.StartNew();
+        string? outFile = null;
+        try
+        {
+            var jar = EnsureHelperJar(out error);
+            if (jar is null) { Track(false, error, stopwatch); return null; }
+
+            var (javaExe, useModules, toolsJar) = FindJavaExe(pid);
+            if (javaExe is null)
+            {
+                error = "no java executable found for the target JVM";
+                Log.Warn("awt: no java executable for attach", new { pid });
+                Track(false, error, stopwatch);
+                return null;
+            }
+
+            outFile = Path.Combine(Path.GetTempPath(), $"mrc-awt-{pid}-{Guid.NewGuid():N}.json");
+            var options = outFile + "\u0001" + mode +
+                          (arg1 is null ? "" : "\u0001" + arg1) +
+                          (arg2 is null ? "" : "\u0001" + arg2);
+
+            var psi = new ProcessStartInfo(javaExe)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            if (useModules)
+            {
+                psi.ArgumentList.Add("--add-modules");
+                psi.ArgumentList.Add("jdk.attach");
+            }
+            psi.ArgumentList.Add("-cp");
+            psi.ArgumentList.Add(toolsJar is null ? jar : jar + ";" + toolsJar);
+            psi.ArgumentList.Add("McpAwtAttach");
+            psi.ArgumentList.Add(pid.ToString());
+            psi.ArgumentList.Add(jar);
+            psi.ArgumentList.Add(options);
+
+            using var proc = Process.Start(psi);
+            if (proc is null)
+            {
+                error = "could not start the java attach process";
+                Track(false, error, stopwatch);
+                return null;
+            }
+            if (!proc.WaitForExit(AttachTimeoutMs))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch (Exception) { }
+                error = $"java attach timed out after {AttachTimeoutMs} ms";
+                Log.Warn("awt: attach timed out", new { pid, mode });
+                Track(false, error, stopwatch);
+                return null;
+            }
+            if (!File.Exists(outFile))
+            {
+                var stderr = "";
+                try { stderr = proc.StandardError.ReadToEnd().Trim(); } catch (Exception) { }
+                error = string.IsNullOrEmpty(stderr)
+                    ? $"java attach exited {proc.ExitCode} without output"
+                    : $"java attach failed: {Truncate(stderr, 300)}";
+                Log.Warn("awt: attach produced no output", new { pid, mode, exit = proc.ExitCode });
+                Track(false, error, stopwatch);
+                return null;
+            }
+            var text = File.ReadAllText(outFile, Encoding.UTF8);
+            Track(true, null, stopwatch);
+            return text;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Track(false, error, stopwatch);
+            Log.Warn("awt: helper run failed", new { pid, mode, error = ex.Message });
+            return null;
+        }
+        finally
+        {
+            try { if (outFile is not null && File.Exists(outFile)) File.Delete(outFile); }
+            catch (Exception) { }
+        }
+    }
+
+    private static void Track(bool ok, string? error, Stopwatch stopwatch)
+    {
+        _lastOk = ok;
+        _lastError = ok ? null : error;
+        _lastAttachUtc = DateTime.UtcNow;
+        _lastDurationMs = stopwatch.ElapsedMilliseconds;
+    }
+
     private static List<AwtNode> ParseTree(string json, IntPtr hwnd, out string? error)
     {
         error = null;
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        if (root.TryGetProperty("error", out var err))
+        if (root.TryGetProperty("error", out var err) && err.ValueKind != JsonValueKind.Null)
         {
-            error = err.GetString();
-            return new List<AwtNode>();
+            // Action results carry no windows; a dump error lands here too.
+            if (!root.TryGetProperty("windows", out var w0) || w0.GetArrayLength() == 0)
+            {
+                error = err.GetString();
+                return new List<AwtNode>();
+            }
         }
         if (!root.TryGetProperty("windows", out var windows) || windows.GetArrayLength() == 0)
             return new List<AwtNode>();
@@ -208,7 +406,6 @@ public static class JavaAwt
         var target = ScreenGeometry.RectOf(hwnd.ToInt64());
         var chosen = -1;
         var chosenArea = -1L;
-        var i = 0;
         foreach (var w in windows.EnumerateArray())
         {
             var ww = w.GetProperty("width").GetInt32();
@@ -221,7 +418,6 @@ public static class JavaAwt
                 chosen = w.GetProperty("index").GetInt32();
                 chosenArea = area;
             }
-            i++;
         }
         if (chosen < 0 && windows.GetArrayLength() == 1)
             chosen = windows[0].GetProperty("index").GetInt32();
@@ -231,10 +427,20 @@ public static class JavaAwt
             .First(w => w.GetProperty("index").GetInt32() == chosen);
         var winW = chosenWin.GetProperty("width").GetInt32();
         var winH = chosenWin.GetProperty("height").GetInt32();
+        var winX = chosenWin.GetProperty("x").GetInt32();
+        var winY = chosenWin.GetProperty("y").GetInt32();
         var scale = (hwnd == IntPtr.Zero || winW <= 0) ? 1.0 : ScreenGeometry.ScaleOf(hwnd.ToInt64(), winW, winH);
-        int MapX(int x) => scale == 1.0 ? x : (int)Math.Round(target.X + (x - chosenWin.GetProperty("x").GetInt32()) * scale);
-        int MapY(int y) => scale == 1.0 ? y : (int)Math.Round(target.Y + (y - chosenWin.GetProperty("y").GetInt32()) * scale);
+        int MapX(int x) => scale == 1.0 ? x : (int)Math.Round(target.X + (x - winX) * scale);
+        int MapY(int y) => scale == 1.0 ? y : (int)Math.Round(target.Y + (y - winY) * scale);
         int MapW(int w) => scale == 1.0 ? w : Math.Max(0, (int)Math.Round(w * scale));
+        int MapH(int h) => scale == 1.0 ? h : Math.Max(0, (int)Math.Round(h * scale));
+
+        static string Str(JsonElement n, string name) =>
+            n.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+        static int Int(JsonElement n, string name, int fallback) =>
+            n.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number ? v.GetInt32() : fallback;
+        static bool Bool(JsonElement n, string name) =>
+            n.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
 
         var nodes = new List<AwtNode>();
         if (!root.TryGetProperty("nodes", out var arr)) return nodes;
@@ -242,24 +448,25 @@ public static class JavaAwt
         {
             if (n.GetProperty("w").GetInt32() != chosen) continue;
             nodes.Add(new AwtNode(
-                n.GetProperty("cls").GetString() ?? "",
-                n.GetProperty("name").GetString() ?? "",
-                n.GetProperty("text").GetString() ?? "",
-                n.GetProperty("accName").GetString() ?? "",
-                n.GetProperty("accRole").GetString() ?? "",
-                MapX(n.GetProperty("x").GetInt32()),
-                MapY(n.GetProperty("y").GetInt32()),
-                MapW(n.GetProperty("width").GetInt32()),
-                MapH(n.GetProperty("height").GetInt32()),
-                Math.Max(0, n.GetProperty("d").GetInt32()),
-                n.GetProperty("visible").GetBoolean(),
-                n.GetProperty("showing").GetBoolean(),
-                n.GetProperty("enabled").GetBoolean(),
-                nodes.Count));
+                Str(n, "cls"),
+                Str(n, "name"),
+                Str(n, "text"),
+                Str(n, "accName"),
+                Str(n, "accRole"),
+                MapX(Int(n, "x", 0)),
+                MapY(Int(n, "y", 0)),
+                MapW(Int(n, "width", 0)),
+                MapH(Int(n, "height", 0)),
+                Math.Max(0, Int(n, "d", 0)),
+                Bool(n, "visible"),
+                Bool(n, "showing"),
+                Bool(n, "enabled"),
+                nodes.Count,
+                chosen,
+                Str(n, "path"),
+                Int(n, "row", -1)));
         }
         return nodes;
-
-        int MapH(int h) => scale == 1.0 ? h : Math.Max(0, (int)Math.Round(h * scale));
     }
 
     /// <summary>Extracts the embedded helper jar to %TEMP% (once per build).</summary>
@@ -291,9 +498,11 @@ public static class JavaAwt
 
     /// <summary>
     /// The java executable that belongs to the target JVM (same install, so
-    /// the Attach API module matches). Falls back to JAVA_HOME / Program Files.
+    /// the Attach API matches). Falls back to JAVA_HOME / Program Files.
+    /// useModules means JDK 9+ (lib/modules present); otherwise tools.jar
+    /// (Java 8) is returned for the launcher classpath when it exists.
     /// </summary>
-    private static (string? Exe, bool UseModules) FindJavaExe(int pid)
+    private static (string? Exe, bool UseModules, string? ToolsJar) FindJavaExe(int pid)
     {
         var candidates = new List<string>();
         try
@@ -335,11 +544,12 @@ public static class JavaAwt
         {
             if (string.IsNullOrEmpty(candidate) || !File.Exists(candidate)) continue;
             var binDir = Path.GetDirectoryName(candidate) ?? "";
-            var javaHomeDir = Path.GetDirectoryName(binDir) ?? "";
-            var useModules = File.Exists(Path.Combine(javaHomeDir, "lib", "modules"));
-            return (candidate, useModules);
+            var homeDir = Path.GetDirectoryName(binDir) ?? "";
+            var useModules = File.Exists(Path.Combine(homeDir, "lib", "modules"));
+            var toolsJar = Path.Combine(homeDir, "lib", "tools.jar");
+            return (candidate, useModules, File.Exists(toolsJar) ? toolsJar : null);
         }
-        return (null, false);
+        return (null, false, null);
     }
 
     /// <summary>Case/accent-insensitive comparison key for element names.</summary>

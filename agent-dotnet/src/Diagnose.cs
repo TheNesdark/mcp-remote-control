@@ -30,6 +30,14 @@ public static class Diagnose
         // The bridge: loaded? which library? is a Java window answering?
         report["bridge"] = Bridge();
 
+        // The AWT helper: embedded? last attach result? (the other way
+        // to read/drive Java windows when the bridge sees nothing)
+        report["awt"] = JavaAwt.Status();
+
+        // Auto-update state: a swap loop burns its 3 attempts and then
+        // stays silent, so surface the counter without reading logs.
+        report["autoUpdate"] = AutoUpdateStatus();
+
         // The watchdog: without it a dead agent stays dead.
         report["watchdog"] = Watchdog.IsRunning();
 
@@ -76,6 +84,30 @@ public static class Diagnose
         report["logTail"] = LogTail();
 
         return Task.FromResult(JobOutcome.Success(report));
+    }
+
+    private static Dictionary<string, object?> AutoUpdateStatus()
+    {
+        var state = new Dictionary<string, object?>
+        {
+            ["present"] = false,
+            ["version"] = "",
+            ["attempts"] = 0,
+        };
+        try
+        {
+            var file = Path.Combine(Settings.LocalDir(), "auto-update-attempts.json");
+            if (!File.Exists(file)) return state;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(file));
+            state["present"] = true;
+            if (doc.RootElement.TryGetProperty("Version", out var v)) state["version"] = v.GetString() ?? "";
+            if (doc.RootElement.TryGetProperty("Count", out var c)) state["attempts"] = c.GetInt32();
+        }
+        catch (Exception)
+        {
+            // best effort, like the log tail
+        }
+        return state;
     }
 
     private static Dictionary<string, object?> Bridge()
