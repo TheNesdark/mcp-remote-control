@@ -1457,6 +1457,95 @@ public class McpAwtAgent {
         }
     }
 
+    // Delegate for Acceso.Principal.mAnular()V: the original dispatch has
+    // no branch for the Llamadas form, so Anular did nothing there. This
+    // replacement deletes the selected llamada (loaded row) when the
+    // active frame is General.Llamadas, and delegates to the original
+    // MetodosBotones.mAnular() for every other module. The DELETE SQL is
+    // hot-editable via %TEMP%\mrc-hotpatch-backups\llamadas-delete.sqltpl
+    // ({idLlamada} placeholder), no agent change needed to tweak it.
+    public static void mcpPrincipalAnular(Object self, Object[] args) {
+        StringBuilder dlog = new StringBuilder("--- Principal.mAnular delegate ---\n");
+        try {
+            Class<?> principalCls = Class.forName("Acceso.Principal");
+            Object desktop = principalCls.getField("PanelPpal").get(null);
+            Object frame = inv(desktop, "getSelectedFrame");
+            String frameClass = frame == null ? "null" : frame.getClass().getName();
+            dlog.append("frame=").append(frameClass).append("\n");
+            if (frame == null || !"General.Llamadas".equals(frameClass)) {
+                Object mb = gf(self, "xmetodoBotones");
+                inv(mb, "mAnular");
+                dlog.append("fallback: comportamiento original\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            Object empObj = gf(frame, "empacado");
+            int empacado = empObj instanceof Number ? ((Number) empObj).intValue() : 0;
+            Object txtNo = principalCls.getField("txtNo").get(null);
+            if (empacado != 1) {
+                inv(gf(frame, "xmt"), "mostrarMensaje", "Seleccione una llamada para anular");
+                dlog.append("abort: empacado=").append(empacado).append("\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            String idLlamada = loadedLlamadaId(frame, txtNo);
+            int conf = javax.swing.JOptionPane.showConfirmDialog(
+                (java.awt.Component) frame,
+                "¿Anular (eliminar) la llamada seleccionada?",
+                "Anular",
+                javax.swing.JOptionPane.YES_NO_OPTION,
+                javax.swing.JOptionPane.QUESTION_MESSAGE);
+            dlog.append("idLlamada=").append(idLlamada).append(" confirm=").append(conf).append("\n");
+            if (conf != javax.swing.JOptionPane.YES_OPTION) {
+                delegateLog(dlog.toString());
+                return;
+            }
+            String sql = readSqlTemplate("llamadas-delete.sqltpl");
+            if (sql != null) {
+                sql = sql.replace("{idLlamada}", idLlamada);
+                dlog.append("usando plantilla llamadas-delete.sqltpl\n");
+            } else {
+                sql = "DELETE FROM g_llamadas WHERE Id=" + idLlamada;
+            }
+            Object consultas = gf(frame, "consultas");
+            Object res = inv(consultas, "ejecutarSQLId", sql);
+            inv(consultas, "cerrarConexionBd");
+            inv(gf(frame, "txtNumero"), "setText", "");
+            inv(gf(frame, "txtRecibeLlamada"), "setText", "");
+            inv(gf(frame, "txtDetalle"), "setText", "");
+            try {
+                inv(gf(frame, "btnEmpacado"), "setSelected", Boolean.FALSE);
+            } catch (Throwable ignored) {
+            }
+            setIntField(frame, "empacado", 0);
+            if (txtNo != null) inv(txtNo, "setText", "");
+            inv(frame, "cargarLlamadas");
+            dlog.append("DELETE res=").append(res).append(" sql=").append(sql).append("\nOK\n");
+            delegateLog(dlog.toString());
+        } catch (Throwable t) {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            t.printStackTrace(new PrintWriter(sw));
+            dlog.append("ERROR ").append(causeChain(t)).append("\n").append(sw.toString());
+            delegateLog(dlog.toString());
+            throw new RuntimeException("mcpPrincipalAnular: " + causeChain(t), t);
+        }
+    }
+
+    private static void setIntField(Object o, String name, int value) throws Exception {
+        Class<?> c = o.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                f.setInt(o, value);
+                return;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(name);
+    }
+
     private static String loadedLlamadaId(Object self, Object txtNo) throws Exception {
         try {
             Object modelo = gf(self, "modelo");
