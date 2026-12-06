@@ -295,6 +295,11 @@ public static class JavaAwt
     private static (bool Ok, string? Error) ParseOk(string? json, string? runError, string mode)
     {
         if (json is null) return (false, runError ?? $"{mode} failed");
+        // A dump-shaped answer to an action command means an older helper
+        // class is already loaded in that JVM (system classloader reuse):
+        // it interpreted the options as a plain dump. Say so clearly.
+        if (!json.Contains("\"ok\"") && json.Contains("\"nodes\""))
+            return (false, "this JVM already loaded an older AWT helper (dump only); restart the Java app to enable AWT actions");
         try
         {
             using var doc = JsonDocument.Parse(json);
