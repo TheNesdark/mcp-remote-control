@@ -849,6 +849,8 @@ public class McpAwtAgent {
                 if (wh.length == 2) { w = parseInt(wh[0], -1); h = parseInt(wh[1], -1); }
             }
             if (w <= 0 || h <= 0) { fail("bad size value: " + value); return; }
+            if ("width".equals(key) && c.getHeight() > 0) h = c.getHeight();
+            if ("height".equals(key) && c.getWidth() > 0) w = c.getWidth();
             java.awt.Dimension dim = new java.awt.Dimension(w, h);
             c.setPreferredSize(dim);
             c.setMinimumSize(dim);
@@ -863,6 +865,9 @@ public class McpAwtAgent {
         Container parent = c.getParent();
         if (parent != null) {
             parent.revalidate();
+            parent.doLayout();
+            Container grandParent = parent.getParent();
+            if (grandParent != null) grandParent.doLayout();
             parent.repaint();
             // Layouts with fixed cells (MigLayout/grid) restore the old
             // bounds on revalidate even with min/pref set: re-apply the
