@@ -1318,9 +1318,12 @@ public class McpAwtAgent {
                         + "', Numero='" + escSql(numero)
                         + "', NbrePersonaContesta='" + escSql(recibe)
                         + "', Detalle='" + escSql(detalle)
-                        + "' WHERE Id=" + idLlamada + " AND Id_Persona='" + idPersona + "'";
+                        + "' WHERE Id=" + idLlamada;
                 }
-                Object rowsUpd = inv(consultas, "ejecutaSQLUpdate", sql);
+                // ejecutarSQLId is the same execution path the original
+                // INSERT uses successfully; ejecutaSQLUpdate returned 0
+                // rows without a manually established connection.
+                Object rowsUpd = inv(consultas, "ejecutarSQLId", sql);
                 dlog.append("UPDATE idLlamada=").append(idLlamada).append(" rows=")
                     .append(rowsUpd).append(" sql=").append(sql).append("\n");
             } else {
