@@ -117,10 +117,17 @@ public class McpAwtAgent {
         } else if ("table".equals(mode)) {
             doTable(wins, arg1);
         } else if ("panel".equals(mode)) {
-            doShowPanel(wins);
+            String host = arg1.length() == 0 ? "suministro" : arg1;
+            String spec = arg2.length() == 0 ? null : decodeB64(arg2);
+            doShowPanel(wins, host, spec);
         } else if ("panelClose".equals(mode)) {
-            boolean found = hidePanel();
-            out.println("{\"ok\":true,\"action\":\"panel-hide\",\"found\":" + found + ",\"windows\":[],\"nodes\":[]}");
+            doHidePanel(wins);
+        } else if ("addComp".equals(mode)) {
+            doAddComp(wins, arg1, decodeB64(arg2));
+        } else if ("removeComp".equals(mode)) {
+            doRemoveComp(wins, arg1);
+        } else if ("setProp".equals(mode)) {
+            doSetProp(wins, arg1, arg2);
         } else {
             dumpJson(wins);
         }
@@ -391,12 +398,17 @@ public class McpAwtAgent {
     // Removing it is panelClose (or its own "Cerrar panel" button); it does
     // not persist across an app restart.
 
-    private static void doShowPanel(List<WinRec> wins) {
+    private static void doShowPanel(List<WinRec> wins, String hostWanted, String spec) {
         // Preferred host: the SUMINISTRO internal frame itself (the panel
         // becomes a temporary south strip inside that Genoma panel, added
         // at runtime and removed by panelClose / its own Cerrar button).
-        Container content = findSuministroContent(wins);
-        String host = "suministro";
+        // hostWanted "main" forces the main frame instead.
+        Container content = null;
+        String host = hostWanted;
+        if (!"main".equalsIgnoreCase(hostWanted)) {
+            content = findSuministroContent(wins);
+            host = "suministro";
+        }
         if (content == null) {
             Window target = null;
             long bestArea = -1;
@@ -411,7 +423,7 @@ public class McpAwtAgent {
             host = "main-frame";
         }
         hidePanel();
-        JPanel panel = buildPanel();
+        JPanel panel = spec == null ? buildPanel() : buildPanelFromSpec(spec);
         panel.setPreferredSize(new java.awt.Dimension(540, 150));
         content.add(panel, BorderLayout.SOUTH);
         content.revalidate();
@@ -596,6 +608,233 @@ public class McpAwtAgent {
         } catch (Throwable t) {
             return "";
         }
+    }
+
+    // ---- spec-driven panel & hot component edits -------------------------
+    // The panel is described by data (one component per line:
+    // type|name|text|actionKind|actionArg, backslash-escaped), so new
+    // panels and tweaks ship as MCP calls — no helper rebuild, no app
+    // restart. Button actions are mini-specs executed against the app:
+    //   clickText:<button text>                 press a button by text
+    //   setField:<accName>=<value|@fieldName>   write a field by accessible name
+    //   selectTab:<title>                       activate a tab by title
+    //   openLeaf:<tree label>                   select tree row + Enter
+    //   chain:<a>;<b>;...                       run actions in order
+    //   none
+    // addComp/removeComp/setProp apply the same idea to existing Genoma
+    // panels: add a component into a container, remove one, or change
+    // text/visible/enabled of one — all live, all reversible.
+
+    private static void doHidePanel(List<WinRec> wins) {
+        boolean found = hidePanel();
+        out.println("{\"ok\":true,\"action\":\"panel-hide\",\"found\":" + found + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static JPanel buildPanelFromSpec(String spec) {
+        JPanel panel = new JPanel();
+        panel.setName("mcpPanel");
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setBorder(BorderFactory.createTitledBorder("Panel MCP (agente)"));
+        final JLabel estado = new JLabel("Listo");
+        estado.setName("mcpPanelEstado");
+        for (String line : spec.split("\n")) {
+            if (line.trim().length() == 0) continue;
+            Component c = buildComponent(parseLine(line), estado);
+            if (c != null) panel.add(c);
+        }
+        panel.add(estado);
+        return panel;
+    }
+
+    private static Component buildComponent(final String[] f, final JLabel estado) {
+        String type = f.length > 0 ? f[0] : "";
+        final String name = f.length > 1 ? f[1] : "";
+        String text = f.length > 2 ? f[2] : "";
+        final String kind = f.length > 3 ? f[3] : "none";
+        final String arg = f.length > 4 ? f[4] : "";
+        if ("label".equals(type)) {
+            JLabel l = new JLabel(text);
+            l.setName(name);
+            l.setAlignmentX(Component.LEFT_ALIGNMENT);
+            return l;
+        }
+        if ("field".equals(type)) {
+            JTextField tf = new JTextField(text, 24);
+            tf.setName(name);
+            tf.setMaximumSize(new java.awt.Dimension(Short.MAX_VALUE, 28));
+            return tf;
+        }
+        if ("checkbox".equals(type)) {
+            final javax.swing.JCheckBox cb = new javax.swing.JCheckBox(text);
+            cb.setName(name);
+            cb.addActionListener(new ActionListener() {
+                public void actionPerformed(ActionEvent e) {
+                    estado.setText(executeActionSpec(kind, arg));
+                }
+            });
+            return cb;
+        }
+        // default: button
+        JButton b = new JButton(text);
+        if (name.length() > 0) b.setName(name);
+        b.setAlignmentX(Component.LEFT_ALIGNMENT);
+        b.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                estado.setText(executeActionSpec(kind, arg));
+            }
+        });
+        return b;
+    }
+
+    private static String executeActionSpec(String kind, String arg) {
+        String k = kind == null ? "none" : kind.trim();
+        String a = arg == null ? "" : arg;
+        try {
+            if (k.length() == 0 || "none".equals(k)) return "OK";
+            if ("chain".equals(k)) {
+                StringBuilder sb = new StringBuilder();
+                for (String sub : a.split(";")) {
+                    int colon = sub.indexOf(':');
+                    String sk = colon < 0 ? sub.trim() : sub.substring(0, colon).trim();
+                    String sa = colon < 0 ? "" : sub.substring(colon + 1);
+                    if (sb.length() > 0) sb.append(" · ");
+                    sb.append(executeActionSpec(sk, sa));
+                }
+                return sb.toString();
+            }
+            if ("clickText".equals(k)) {
+                return clickButtonByText(a) ? "Clic: " + a : "No encontrado: " + a;
+            }
+            if ("setField".equals(k)) {
+                int eq = a.indexOf('=');
+                if (eq < 0) return "setField sin '='";
+                String acc = a.substring(0, eq).trim();
+                String val = a.substring(eq + 1);
+                if (val.startsWith("@")) {
+                    val = findFieldTextByName(val.substring(1).trim());
+                }
+                return setFieldByAccName(acc, val) ? "Campo " + acc + ": OK" : "Campo no encontrado: " + acc;
+            }
+            if ("selectTab".equals(k)) {
+                return selectTabByTitle(a) ? "Pestaña: " + a : "Sin pestaña: " + a;
+            }
+            if ("openLeaf".equals(k)) {
+                return openTreeLeaf(a) ? "Árbol: " + a : "Sin fila: " + a;
+            }
+            return "Acción desconocida: " + k;
+        } catch (Throwable t) {
+            return "Error: " + t.getMessage();
+        }
+    }
+
+    private static String findFieldTextByName(String name) {
+        for (WinRec wr : collectWindows()) {
+            for (Rec r : wr.recs) {
+                if (name.equals(r.comp.getName()) && r.comp instanceof javax.swing.text.JTextComponent) {
+                    return ((javax.swing.text.JTextComponent) r.comp).getText();
+                }
+            }
+        }
+        return "";
+    }
+
+    private static void doAddComp(List<WinRec> wins, String arg, String line) {
+        Rec parent = resolve(wins, arg);
+        if (parent == null || !(parent.comp instanceof Container)) {
+            fail("parent is not a container: " + arg);
+            return;
+        }
+        if (parent.comp instanceof JTree || parent.comp instanceof javax.swing.JTabbedPane) {
+            // Adding children to trees/tabbed panes via Container.add is not
+            // meaningful; refuse rather than corrupt their models.
+            fail("refusing to add into a tree/tabbed pane: " + arg);
+            return;
+        }
+        final JLabel dummyEstado = new JLabel();
+        Component nc = buildComponent(parseLine(line), dummyEstado);
+        if (nc == null) { fail("bad component spec"); return; }
+        Container pc = (Container) parent.comp;
+        if (pc.getLayout() instanceof BorderLayout) {
+            pc.add(nc, BorderLayout.SOUTH);
+        } else {
+            pc.add(nc);
+        }
+        pc.revalidate();
+        pc.repaint();
+        int newIndex = -1;
+        List<WinRec> after = collectWindows();
+        for (WinRec wr : after) {
+            for (int i = 0; i < wr.recs.size(); i++) {
+                if (wr.recs.get(i).comp == nc) { newIndex = i; break; }
+            }
+            if (newIndex >= 0) break;
+        }
+        out.println("{\"ok\":true,\"action\":\"addComp\",\"index\":" + newIndex + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static void doRemoveComp(List<WinRec> wins, String arg) {
+        Rec rec = resolve(wins, arg);
+        if (rec == null) { fail("no such node: " + arg); return; }
+        Container parent = rec.comp.getParent();
+        if (parent == null) { fail("component has no parent"); return; }
+        parent.remove(rec.comp);
+        parent.revalidate();
+        parent.repaint();
+        out.println("{\"ok\":true,\"action\":\"removeComp\",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static void doSetProp(List<WinRec> wins, String arg, String propArg) {
+        Rec rec = resolve(wins, arg);
+        if (rec == null) { fail("no such node: " + arg); return; }
+        if (rec.treeRow >= 0) { fail("tree rows have no settable properties"); return; }
+        int eq = propArg.indexOf('=');
+        if (eq < 0) { fail("setProp expects key=value"); return; }
+        String key = propArg.substring(0, eq).trim();
+        String value = decodeB64(propArg.substring(eq + 1));
+        Component c = rec.comp;
+        if ("text".equals(key)) {
+            if (c instanceof AbstractButton) ((AbstractButton) c).setText(value);
+            else if (c instanceof JLabel) ((JLabel) c).setText(value);
+            else if (c instanceof javax.swing.text.JTextComponent)
+                ((javax.swing.text.JTextComponent) c).setText(value);
+            else { fail("component has no text property: " + c.getClass().getName()); return; }
+        } else if ("visible".equals(key)) {
+            c.setVisible(Boolean.parseBoolean(value.trim()));
+        } else if ("enabled".equals(key)) {
+            c.setEnabled(Boolean.parseBoolean(value.trim()));
+        } else {
+            fail("unknown property: " + key + " (supported: text, visible, enabled)");
+            return;
+        }
+        Container parent = c.getParent();
+        if (parent != null) { parent.revalidate(); parent.repaint(); }
+        out.println("{\"ok\":true,\"action\":\"setProp\",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static String[] parseLine(String line) {
+        List<String> fields = new ArrayList<String>();
+        StringBuilder cur = new StringBuilder();
+        boolean escaped = false;
+        for (int i = 0; i < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (escaped) {
+                cur.append(ch == 'n' ? '\n' : ch);
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '|') {
+                fields.add(cur.toString());
+                cur.setLength(0);
+            } else {
+                cur.append(ch);
+            }
+        }
+        fields.add(cur.toString());
+        return fields.toArray(new String[0]);
+    }
+
+    private static String decodeB64(String s) {
+        return new String(Base64.getDecoder().decode(s), StandardCharsets.UTF_8);
     }
 
     // ---- helpers -----------------------------------------------------------

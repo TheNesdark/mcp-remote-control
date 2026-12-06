@@ -58,6 +58,11 @@ interface CuaArgsBag {
   to_automation_id?: string;
   jab_index?: number;
   awt_index?: number;
+  parent_awt_index?: number;
+  operation?: string;
+  spec?: unknown;
+  component?: unknown;
+  property?: string;
   /** "off" skips the Java Access Bridge for this call. */
   bridge?: string;
   /** Where to read a value from. */
@@ -566,19 +571,67 @@ export function registerAgentCuaTools(
     description:
       "Adds (operation=show) a small MCP control panel inside the target Java window — at the bottom of " +
       "the SUMINISTRO internal frame when it is open, otherwise the main frame — or removes it " +
-      "(operation=hide). The panel's buttons drive the app itself (open Parametrización/Suministro, " +
-      "search a medication by name). Temporary by design: it lives only in the running JVM and " +
-      "disappears when the app restarts; removing it restores the layout exactly. Requires confirm: true.",
+      "(operation=hide). The panel is data-driven: pass spec {host, components:[{type: label|field|button|" +
+      "checkbox, name, text, action:{kind, arg}}]} to build your own buttons/fields at runtime, with " +
+      "actions clickText / setField (AccName=value or =@fieldName) / selectTab / openLeaf / chain " +
+      "(semicolon-separated). operation=add hot-adds one component into a Genoma container " +
+      "(parent_awt_index + component), remove takes it back out (awt_index), and setProp changes " +
+      "text/visible/enabled of a live component — all temporary and reversible, no app rebuild. " +
+      "Requires confirm: true.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
-      operation: z.enum(["show", "hide"]).describe("show docks the panel, hide removes it."),
+      operation: z
+        .enum(["show", "hide", "add", "remove", "setProp"])
+        .describe("show docks the panel (optional spec), hide removes it, add hot-adds a component, remove deletes one, setProp changes text/visible/enabled."),
+      spec: z
+        .object({
+          host: z.string().optional().describe("'suministro' (default) or 'main'."),
+          components: z
+            .array(
+              z.object({
+                type: z.string().optional().describe("label | field | button | checkbox (default button)."),
+                name: z.string().optional(),
+                text: z.string().optional(),
+                action: z
+                  .object({
+                    kind: z.string().describe("clickText | setField | selectTab | openLeaf | chain | none."),
+                    arg: z.string().optional(),
+                  })
+                  .optional(),
+              }),
+            )
+            .optional(),
+        })
+        .optional()
+        .describe("Custom panel content for operation=show; omit for the built-in default panel."),
+      component: z
+        .object({
+          type: z.string().optional(),
+          name: z.string().optional(),
+          text: z.string().optional(),
+          action: z.object({ kind: z.string(), arg: z.string().optional() }).optional(),
+        })
+        .optional()
+        .describe("Component to add (operation=add)."),
+      parent_awt_index: z.number().int().min(0).max(8000).optional().describe("add: destination container node."),
+      awt_index: z.number().int().min(0).max(8000).optional().describe("remove/setProp: target node."),
+      property: z.string().optional().describe("setProp: text | visible | enabled."),
+      value: z.string().optional().describe("setProp: new value."),
       window_id: windowIdSchema,
       pid: pidSchema,
       confirm: confirmSchema,
       timeoutMs: timeoutSchema,
     },
     sidecarTool: "panel",
-    validate: (args) => (args.confirm ? null : "requires confirm: true"),
+    validate: (args) => {
+      if (!args.confirm) return "requires confirm: true";
+      if (args.operation === "add" && (args.parent_awt_index === undefined || !args.component))
+        return "add requires parent_awt_index and component";
+      if ((args.operation === "remove" || args.operation === "setProp") && args.awt_index === undefined)
+        return `${args.operation} requires awt_index`;
+      if (args.operation === "setProp" && !args.property) return "setProp requires property";
+      return null;
+    },
   });
 
   registerCuaJobTool(server, hub, audit, {

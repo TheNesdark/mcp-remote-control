@@ -1401,23 +1401,99 @@ public static class Cua
         var op = (Fs.ReadString(p, "operation") ?? "show").ToLowerInvariant();
         var hwnd = ResolveHwnd(p);
         var pid = Win32.PidOf(hwnd.ToInt64());
-        if (op == "hide")
+
+        AwtNode NodeAt(int index, string what)
         {
-            var (okH, errH) = JavaAwt.HidePanel(hwnd, pid);
-            if (!okH) throw new InvalidOperationException(errH ?? "panel hide failed");
-            return new Dictionary<string, object?>
-            {
-                ["ok"] = true, ["via"] = "awt", ["operation"] = "hide",
-            };
+            var nodes = JavaAwt.ReadTree(hwnd, pid, out var nerr);
+            if (index < 0 || index >= nodes.Count)
+                throw new InvalidOperationException(
+                    $"{what} {index} out of range ({nodes.Count} AWT nodes; {nerr ?? "re-run get_window_state"})");
+            return nodes[index];
         }
-        if (op != "show")
-            throw new InvalidOperationException("panel requires operation 'show' or 'hide'");
-        var (okS, errS, host) = JavaAwt.ShowPanel(hwnd, pid);
-        if (!okS) throw new InvalidOperationException(errS ?? "panel show failed");
-        return new Dictionary<string, object?>
+        static string Str(JsonElement el, string name) =>
+            el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                ? v.GetString() ?? "" : "";
+        PanelComponentSpec CompFrom(JsonElement el)
         {
-            ["ok"] = true, ["via"] = "awt", ["operation"] = "show", ["host"] = host ?? "",
-        };
+            var kind = "none";
+            var arg = "";
+            if (el.ValueKind == JsonValueKind.Object && el.TryGetProperty("action", out var act) && act.ValueKind == JsonValueKind.Object)
+            {
+                kind = Str(act, "kind");
+                if (kind.Length == 0) kind = "none";
+                arg = Str(act, "arg");
+            }
+            return new PanelComponentSpec(
+                Str(el, "type") is var t && t.Length > 0 ? t : "button",
+                Str(el, "name"), Str(el, "text"), kind, arg);
+        }
+
+        switch (op)
+        {
+            case "hide":
+            {
+                var (okH, errH) = JavaAwt.HidePanel(hwnd, pid);
+                if (!okH) throw new InvalidOperationException(errH ?? "panel hide failed");
+                return new Dictionary<string, object?> { ["ok"] = true, ["via"] = "awt", ["operation"] = "hide" };
+            }
+            case "show":
+            {
+                var host = "suministro";
+                List<PanelComponentSpec>? comps = null;
+                if (p.TryGetProperty("spec", out var spec) && spec.ValueKind == JsonValueKind.Object)
+                {
+                    var h = Str(spec, "host");
+                    if (h.Length > 0) host = h;
+                    if (spec.TryGetProperty("components", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                    {
+                        comps = arr.EnumerateArray().Select(CompFrom).ToList();
+                    }
+                }
+                var (okS, errS, hostOut) = JavaAwt.ShowPanel(hwnd, pid, host, comps);
+                if (!okS) throw new InvalidOperationException(errS ?? "panel show failed");
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true, ["via"] = "awt", ["operation"] = "show", ["host"] = hostOut ?? "",
+                };
+            }
+            case "add":
+            {
+                var parentIdx = Fs.ReadInt(p, "parent_awt_index")
+                    ?? throw new InvalidOperationException("panel add requires parent_awt_index");
+                if (!p.TryGetProperty("component", out var compEl))
+                    throw new InvalidOperationException("panel add requires component {type,name,text,action{kind,arg}}");
+                var parent = NodeAt(parentIdx, "parent_awt_index");
+                var (okA, errA, newIndex) = JavaAwt.AddComponent(hwnd, pid, parent, CompFrom(compEl));
+                if (!okA) throw new InvalidOperationException(errA ?? "add component failed");
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true, ["via"] = "awt", ["operation"] = "add", ["index"] = newIndex, ["awt_index"] = newIndex,
+                };
+            }
+            case "remove":
+            {
+                var idx = Fs.ReadInt(p, "awt_index")
+                    ?? throw new InvalidOperationException("panel remove requires awt_index");
+                var node = NodeAt(idx, "awt_index");
+                var (okR, errR) = JavaAwt.RemoveComponent(hwnd, pid, node);
+                if (!okR) throw new InvalidOperationException(errR ?? "remove component failed");
+                return new Dictionary<string, object?> { ["ok"] = true, ["via"] = "awt", ["operation"] = "remove" };
+            }
+            case "setprop":
+            {
+                var idx = Fs.ReadInt(p, "awt_index")
+                    ?? throw new InvalidOperationException("panel setProp requires awt_index");
+                var key = Fs.ReadString(p, "property")
+                    ?? throw new InvalidOperationException("panel setProp requires property (text|visible|enabled)");
+                var value = Fs.ReadString(p, "value") ?? "";
+                var node = NodeAt(idx, "awt_index");
+                var (okP, errP) = JavaAwt.SetProp(hwnd, pid, node, key, value);
+                if (!okP) throw new InvalidOperationException(errP ?? "setProp failed");
+                return new Dictionary<string, object?> { ["ok"] = true, ["via"] = "awt", ["operation"] = "setProp" };
+            }
+            default:
+                throw new InvalidOperationException("panel requires operation show|hide|add|remove|setProp");
+        }
     }
 
     /// <summary>window: close / minimize / maximize / restore / move / resize by hwnd.</summary>

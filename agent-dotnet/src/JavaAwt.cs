@@ -67,6 +67,9 @@ public sealed record AwtNode(
     };
 }
 
+/// <summary>One component of a spec-driven MCP panel (hot-customizable).</summary>
+public sealed record PanelComponentSpec(string Type, string Name, string Text, string ActionKind, string ActionArg);
+
 /// <summary>A Swing JTable read through the AWT helper.</summary>
 public sealed record AwtTable(
     List<string> Columns,
@@ -265,23 +268,32 @@ public static class JavaAwt
         return hits;
     }
 
-    /// <summary>Docks the MCP panel inside the target app (SUMINISTRO frame if open).</summary>
-    public static (bool Ok, string? Error, string? Host) ShowPanel(IntPtr hwnd, int pid)
+    /// <summary>
+    /// Docks the MCP panel inside the target app (SUMINISTRO frame if open
+    /// and host asks for it). When comps is given, the panel is built from
+    /// that spec at runtime — no helper rebuild needed to restyle it.
+    /// </summary>
+    public static (bool Ok, string? Error, string? Host) ShowPanel(
+        IntPtr hwnd, int pid, string host, IReadOnlyList<PanelComponentSpec>? comps)
     {
-        var json = RunHelper(pid, "panel", null, null, out var error);
+        string? specB64 = comps is null
+            ? null
+            : Convert.ToBase64String(Encoding.UTF8.GetBytes(
+                string.Join("\n", comps.Select(EncodePanelLine))));
+        var json = RunHelper(pid, "panel", host, specB64, out var error);
         InvalidateCache(pid);
         var (ok, err) = ParseOk(json, error, "panel");
-        string? host = null;
+        string? hostOut = null;
         if (ok && json is not null)
         {
             try
             {
                 using var doc = JsonDocument.Parse(json);
-                if (doc.RootElement.TryGetProperty("host", out var h)) host = h.GetString();
+                if (doc.RootElement.TryGetProperty("host", out var h)) hostOut = h.GetString();
             }
             catch (Exception) { }
         }
-        return (ok, err, host);
+        return (ok, err, hostOut);
     }
 
     /// <summary>Removes the MCP panel docked by ShowPanel, if present.</summary>
@@ -291,6 +303,55 @@ public static class JavaAwt
         InvalidateCache(pid);
         return ParseOk(json, error, "panelClose");
     }
+
+    /// <summary>Adds a component spec into a Genoma container, live.</summary>
+    public static (bool Ok, string? Error, int NewIndex) AddComponent(
+        IntPtr hwnd, int pid, AwtNode parent, PanelComponentSpec comp)
+    {
+        var line = EncodePanelLine(comp);
+        var b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(line));
+        var json = RunHelper(pid, "addComp", $"{parent.WindowOrdinal}:{parent.Index}", b64, out var error);
+        InvalidateCache(pid);
+        var (ok, err) = ParseOk(json, error, "addComp");
+        var idx = -1;
+        if (ok && json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("index", out var v)) idx = v.GetInt32();
+            }
+            catch (Exception) { }
+        }
+        return (ok, err, idx);
+    }
+
+    /// <summary>Removes a component (e.g. one added with AddComponent) live.</summary>
+    public static (bool Ok, string? Error) RemoveComponent(IntPtr hwnd, int pid, AwtNode node)
+    {
+        var json = RunHelper(pid, "removeComp", $"{node.WindowOrdinal}:{node.Index}", null, out var error);
+        InvalidateCache(pid);
+        return ParseOk(json, error, "removeComp");
+    }
+
+    /// <summary>Sets text / visible / enabled on a live component.</summary>
+    public static (bool Ok, string? Error) SetProp(IntPtr hwnd, int pid, AwtNode node, string key, string value)
+    {
+        var arg2 = key + "=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
+        var json = RunHelper(pid, "setProp", $"{node.WindowOrdinal}:{node.Index}", arg2, out var error);
+        InvalidateCache(pid);
+        return ParseOk(json, error, "setProp");
+    }
+
+    private static string EncodePanelLine(PanelComponentSpec c) =>
+        string.Join("|", new[]
+        {
+            EscapePanelField(c.Type), EscapePanelField(c.Name), EscapePanelField(c.Text),
+            EscapePanelField(c.ActionKind), EscapePanelField(c.ActionArg),
+        });
+
+    private static string EscapePanelField(string s) =>
+        s.Replace("\\", "\\\\").Replace("|", "\\|").Replace("\r\n", "\n").Replace("\n", "\\n");
 
     private static (bool Ok, string? Error) ParseOk(string? json, string? runError, string mode)
     {
