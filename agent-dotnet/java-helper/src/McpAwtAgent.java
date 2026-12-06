@@ -863,8 +863,12 @@ public class McpAwtAgent {
             if (pos < 0) { fail("bad position value: " + value); return; }
             if ("x".equals(key)) c.setBounds(pos, c.getY(), c.getWidth(), c.getHeight());
             else c.setBounds(c.getX(), pos, c.getWidth(), c.getHeight());
+        } else if ("dx".equals(key) || "dy".equals(key)) {
+            int delta = parseInt(value.trim(), 0);
+            if ("dx".equals(key)) c.setBounds(c.getX() + delta, c.getY(), c.getWidth(), c.getHeight());
+            else c.setBounds(c.getX(), c.getY() + delta, c.getWidth(), c.getHeight());
         } else {
-            fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size, x, y)");
+            fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size, x, y, dx, dy)");
             return;
         }
         Container parent = c.getParent();
