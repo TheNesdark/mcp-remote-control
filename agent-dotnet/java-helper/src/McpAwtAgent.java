@@ -1034,10 +1034,8 @@ public class McpAwtAgent {
                 cr.accept(cv, 0);
                 byte[] patched = cw.toByteArray();
                 try {
-                    ClassLoader child = new ClassLoader(target.getClassLoader()) {
-                        Class<?> def(byte[] b) { return defineClass(className, b, 0, b.length); }
-                    };
-                    child.def(patched);
+                    DefiningLoader child = new DefiningLoader(target.getClassLoader());
+                    child.def(className, patched);
                     Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
                         ("childDefine=OK cn=" + cn + "\n").getBytes(StandardCharsets.UTF_8),
                         java.nio.file.StandardOpenOption.CREATE,
@@ -1180,6 +1178,11 @@ public class McpAwtAgent {
                 into.put(name, Files.readAllBytes(f.toPath()));
             }
         }
+    }
+
+    private static class DefiningLoader extends ClassLoader {
+        DefiningLoader(ClassLoader parent) { super(parent); }
+        Class<?> def(String n, byte[] b) { return defineClass(n, b, 0, b.length); }
     }
 
     private static String probeVia(String cn, Class<?> anchor) {
