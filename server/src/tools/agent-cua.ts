@@ -60,6 +60,11 @@ interface CuaArgsBag {
   awt_index?: number;
   parent_awt_index?: number;
   operation?: string;
+  method_name?: string;
+  method_desc?: string;
+  delegate_class?: string;
+  delegate_method?: string;
+  path?: string;
   spec?: unknown;
   component?: unknown;
   property?: string;
@@ -578,12 +583,16 @@ export function registerAgentCuaTools(
       "operation=add hot-adds one component into a Genoma container " +
       "(parent_awt_index + component), remove takes it back out (awt_index), and setProp changes " +
       "text/visible/enabled/width/height/size/x/y of a live component — all temporary and reversible, no app rebuild. " +
+      "operation=hotpatch hot-edits CODE: it retransfuses one already-loaded method's body (ASM transform of " +
+      "the original bytecode, schema untouched, original backed up) into a delegation to a static MCP helper " +
+      "(delegate_class/delegate_method, signature static void m(Object, Object[])) — no Genoma rebuild, no " +
+      "restart; hotpatchRestore (path = the backup dir returned) puts the original bytecode back. " +
       "Requires confirm: true.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       operation: z
-        .enum(["show", "hide", "add", "remove", "setProp"])
-        .describe("show docks the panel (optional spec), hide removes it, add hot-adds a component, remove deletes one, setProp changes text/visible/enabled."),
+        .enum(["show", "hide", "add", "remove", "setProp", "hotpatch", "hotpatchRestore"])
+        .describe("show docks the panel (optional spec), hide removes it, add hot-adds a component, remove deletes one, setProp changes text/visible/enabled, hotpatch replaces one loaded method body with an MCP delegate, hotpatchRestore rolls it back."),
       spec: z
         .object({
           host: z.string().optional().describe("'suministro' (default) or 'main'."),
@@ -618,6 +627,12 @@ export function registerAgentCuaTools(
       awt_index: z.number().int().min(0).max(8000).optional().describe("remove/setProp: target node."),
       property: z.string().optional().describe("setProp: text | visible | enabled | width | height | size | x | y."),
       value: z.string().optional().describe("setProp: new value."),
+      class_name: z.string().optional().describe("hotpatch: fully-qualified loaded class, e.g. General.Llamadas."),
+      method_name: z.string().optional().describe("hotpatch: method to replace, e.g. grabarRegistro."),
+      method_desc: z.string().optional().describe("hotpatch: JVM descriptor (default ()V). Only zero-arg void methods are supported for delegation."),
+      delegate_class: z.string().optional().describe("hotpatch: static helper class in the MCP agent, e.g. McpAwtAgent."),
+      delegate_method: z.string().optional().describe("hotpatch: static helper method, signature (Object, Object[]) -> void."),
+      path: z.string().optional().describe("hotpatch: backup base dir on the target machine (default %TEMP%\\mrc-hotpatch-backups). hotpatchRestore: backup dir returned by hotpatch."),
       window_id: windowIdSchema,
       pid: pidSchema,
       confirm: confirmSchema,
@@ -631,6 +646,10 @@ export function registerAgentCuaTools(
       if ((args.operation === "remove" || args.operation === "setProp") && args.awt_index === undefined)
         return `${args.operation} requires awt_index`;
       if (args.operation === "setProp" && !args.property) return "setProp requires property";
+      if (args.operation === "hotpatch" && (!args.class_name || !args.method_name || !args.delegate_class || !args.delegate_method))
+        return "hotpatch requires class_name, method_name, delegate_class and delegate_method";
+      if (args.operation === "hotpatchRestore" && !args.path)
+        return "hotpatchRestore requires path (backup dir returned by hotpatch)";
       return null;
     },
   });

@@ -124,10 +124,14 @@
   <Target Name="BuildJavaHelper" BeforeTargets="CoreCompile">
     <MakeDir Directories="java-helper/build/classes" />
     <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
-          Command="$(JavaHelperJavac) --release 8 -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAgent.java&quot;"
+          Command="$(JavaHelperJavac) --release 8 -cp &quot;java-helper/lib/asm-9.7.jar&quot; -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAgent.java&quot;"
           ContinueOnError="true" />
     <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
           Command="$(JavaHelperJavac) --release 8 -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAttach.java&quot;"
+          ContinueOnError="true" />
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)java-helper/build/classes"
+          Command="$(JavaHelperJar) xf ../../lib/asm-9.7.jar"
+          Condition="Exists('$(MSBuildThisFileDirectory)java-helper/lib/asm-9.7.jar')"
           ContinueOnError="true" />
     <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
           Condition="Exists('$(MSBuildThisFileDirectory)java-helper/build/classes/McpAwtAgent.class')"

@@ -1495,8 +1495,43 @@ public static class Cua
                     ["width"] = actualW, ["height"] = actualH,
                 };
             }
+            case "hotpatch":
+            {
+                var className = Fs.ReadString(p, "class_name")
+                    ?? throw new InvalidOperationException("hotpatch requires class_name");
+                var methodName = Fs.ReadString(p, "method_name")
+                    ?? throw new InvalidOperationException("hotpatch requires method_name");
+                var methodDesc = Fs.ReadString(p, "method_desc") ?? "()V";
+                var delegateClass = Fs.ReadString(p, "delegate_class")
+                    ?? throw new InvalidOperationException("hotpatch requires delegate_class");
+                var delegateMethod = Fs.ReadString(p, "delegate_method")
+                    ?? throw new InvalidOperationException("hotpatch requires delegate_method");
+                var backupPath = Fs.ReadString(p, "path")
+                    ?? Path.Combine(Path.GetTempPath(), "mrc-hotpatch-backups");
+                var spec = $"{className}|{methodName}|{methodDesc}|{delegateClass}|{delegateMethod}";
+                var (okHp, errHp, backup) = JavaAwt.PatchDelegate(pid, spec, backupPath);
+                if (!okHp) throw new InvalidOperationException(errHp ?? "hotpatch failed");
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true, ["via"] = "awt", ["operation"] = "hotpatch",
+                    ["class"] = className, ["method"] = methodName,
+                    ["backup"] = backup ?? "",
+                };
+            }
+            case "hotpatchrestore":
+            {
+                var backupPath = Fs.ReadString(p, "path")
+                    ?? throw new InvalidOperationException("hotpatchRestore requires path (the backup path returned by hotpatch)");
+                var (okHr, errHr) = JavaAwt.PatchRestore(pid, backupPath);
+                if (!okHr) throw new InvalidOperationException(errHr ?? "hotpatch restore failed");
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true, ["via"] = "awt", ["operation"] = "hotpatchRestore",
+                    ["backup"] = backupPath,
+                };
+            }
             default:
-                throw new InvalidOperationException("panel requires operation show|hide|add|remove|setProp");
+                throw new InvalidOperationException("panel requires operation show|hide|add|remove|setProp|hotpatch|hotpatchRestore");
         }
     }
 

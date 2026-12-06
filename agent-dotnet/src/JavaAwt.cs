@@ -356,6 +356,37 @@ public static class JavaAwt
         return (ok, err, aw, ah);
     }
 
+    /// <summary>
+    /// Hot-patches one already-loaded method (replaces its body with a
+    /// delegation to a static helper in the agent) via Instrumentation
+    /// retransformation. The original bytecode is backed up under
+    /// backupBase; PatchRestore puts it back.
+    /// </summary>
+    public static (bool Ok, string? Error, string? Backup) PatchDelegate(
+        int pid, string spec, string backupBase)
+    {
+        var json = RunHelper(pid, "patchDelegate", spec, backupBase, out var error);
+        var (ok, err) = ParseOk(json, error, "patchDelegate");
+        string? backup = null;
+        if (ok && json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("backup", out var b)) backup = b.GetString();
+            }
+            catch (Exception) { }
+        }
+        return (ok, err, backup);
+    }
+
+    /// <summary>Restores classes backed up by PatchDelegate.</summary>
+    public static (bool Ok, string? Error) PatchRestore(int pid, string backupRoot)
+    {
+        var json = RunHelper(pid, "patchRestore", backupRoot, null, out var error);
+        return ParseOk(json, error, "patchRestore");
+    }
+
     private static string EncodePanelLine(PanelComponentSpec c) =>
         string.Join("|", new[]
         {

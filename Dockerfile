@@ -27,8 +27,9 @@
 FROM eclipse-temurin:21-jdk AS java-builder
 WORKDIR /src
 COPY agent-dotnet/java-helper ./java-helper
-RUN javac --release 8 -d build/classes java-helper/src/McpAwtAgent.java \
+RUN javac --release 8 -cp java-helper/lib/asm-9.7.jar -d build/classes java-helper/src/McpAwtAgent.java \
  && javac --release 8 -d build/classes java-helper/src/McpAwtAttach.java \
+ && (cd build/classes && jar xf ../../java-helper/lib/asm-9.7.jar) \
  && jar --create --file build/mcp-awt-helper.jar --manifest java-helper/AgentManifest.mf -C build/classes . \
  && mkdir -p /out && cp build/mcp-awt-helper.jar /out/mcp-awt-helper.jar
 

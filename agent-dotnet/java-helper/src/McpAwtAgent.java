@@ -6,14 +6,28 @@ import java.awt.Rectangle;
 import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
+import java.io.File;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+import org.objectweb.asm.Type;
 import javax.accessibility.AccessibleContext;
 import javax.swing.AbstractButton;
 import javax.swing.BorderFactory;
@@ -69,7 +83,18 @@ public class McpAwtAgent {
         final List<Rec> recs = new ArrayList<Rec>();
     }
 
+    private static Instrumentation INSTRUMENTATION;
+
     public static void agentmain(final String args) {
+        runAgent(args);
+    }
+
+    public static void agentmain(final String args, Instrumentation inst) {
+        INSTRUMENTATION = inst;
+        runAgent(args);
+    }
+
+    private static void runAgent(final String args) {
         String[] parts = args.split("\u0001", -1);
         final String outFile = parts[0];
         final String mode = parts.length > 1 ? parts[1] : "dump";
@@ -81,7 +106,8 @@ public class McpAwtAgent {
             Runnable job = new Runnable() {
                 public void run() { execute(mode, arg1, arg2); }
             };
-            if (SwingUtilities.isEventDispatchThread()) {
+            boolean direct = "patchDelegate".equals(mode) || "patchRestore".equals(mode);
+            if (direct || SwingUtilities.isEventDispatchThread()) {
                 job.run();
             } else {
                 SwingUtilities.invokeAndWait(job);
@@ -128,6 +154,10 @@ public class McpAwtAgent {
             doRemoveComp(wins, arg1);
         } else if ("setProp".equals(mode)) {
             doSetProp(wins, arg1, arg2);
+        } else if ("patchDelegate".equals(mode)) {
+            doPatchDelegate(arg1, arg2);
+        } else if ("patchRestore".equals(mode)) {
+            doPatchRestore(arg1);
         } else {
             dumpJson(wins);
         }
@@ -905,6 +935,291 @@ public class McpAwtAgent {
         }
         out.println("{\"ok\":true,\"action\":\"setProp\",\"width\":" + c.getWidth()
             + ",\"height\":" + c.getHeight() + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    // ---- hot code patching (Instrumentation retransformation)-----------
+    // patchDelegate replaces the BODY of one already-loaded method with a
+    // single delegation to a static helper in this agent, transforming the
+    // ORIGINAL bytecode with ASM: the class schema (fields/methods) is
+    // untouched, so the JVM accepts it. Genoma itself is never recompiled
+    // or restarted; the original bytecode is backed up first and
+    // patchRestore puts it back. spec = class|method|desc|delegateClass|
+    // delegateMethod where the delegate is static void m(Object, Object[]).
+
+    private static void doPatchDelegate(String spec, String backupBase) {
+        if (INSTRUMENTATION == null) {
+            fail("instrumentation not available (agent loaded without JVMTI capabilities)");
+            return;
+        }
+        String[] p = spec.split("\\|", -1);
+        if (p.length != 5) {
+            fail("patchDelegate spec expects class|method|desc|delegateClass|delegateMethod");
+            return;
+        }
+        final String className = p[0];
+        final String methodName = p[1];
+        final String methodDesc = p[2];
+        final String delegateInternal = p[3].replace('.', '/');
+        final String delegateMethod = p[4];
+        Class<?> found = null;
+        for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
+            if (c.getName().equals(className)) { found = c; break; }
+        }
+        if (found == null) { fail("class not loaded: " + className); return; }
+        final Class<?> target = found;
+        if (!INSTRUMENTATION.isModifiableClass(target)) {
+            fail("class is not modifiable: " + className);
+            return;
+        }
+        File base = new File(backupBase.length() == 0 ? "." : backupBase);
+        File backupRoot = new File(base, String.valueOf(System.currentTimeMillis()));
+        final File backupFile = new File(backupRoot,
+            className.replace('.', File.separatorChar) + ".class");
+        ClassFileTransformer transformer = new ClassFileTransformer() {
+            public byte[] transform(ClassLoader loader, String cn, Class<?> c,
+                    ProtectionDomain pd, byte[] buf) {
+                if (c != target) return null;
+                try {
+                    backupFile.getParentFile().mkdirs();
+                    Files.write(backupFile.toPath(), buf);
+                } catch (Throwable ignored) {
+                }
+                ClassReader cr = new ClassReader(buf);
+                ClassWriter cw = new ClassWriter(cr,
+                    ClassWriter.COMPUTE_FRAMES | ClassWriter.COMPUTE_MAXS);
+                ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
+                    @Override
+                    public MethodVisitor visitMethod(int acc, String name, String desc,
+                            String sig, String[] exc) {
+                        MethodVisitor mv = super.visitMethod(acc, name, desc, sig, exc);
+                        if (!methodName.equals(name) || !methodDesc.equals(desc)) return mv;
+                        return new MethodVisitor(Opcodes.ASM9, mv) {
+                            @Override
+                            public void visitCode() {
+                                super.visitCode();
+                                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                                mv.visitInsn(Opcodes.ACONST_NULL);
+                                mv.visitMethodInsn(Opcodes.INVOKESTATIC, delegateInternal,
+                                    delegateMethod, "(Ljava/lang/Object;[Ljava/lang/Object;)V", false);
+                                mv.visitInsn(Opcodes.RETURN);
+                            }
+                            @Override public void visitFrame(int t, int nl, Object[] l, int nt, Object[] s) { }
+                            @Override public void visitInsn(int op) { }
+                            @Override public void visitIntInsn(int op, int v) { }
+                            @Override public void visitVarInsn(int op, int v) { }
+                            @Override public void visitTypeInsn(int op, String t) { }
+                            @Override public void visitFieldInsn(int op, String o, String n, String d) { }
+                            @Override public void visitMethodInsn(int op, String o, String n, String d, boolean i) { }
+                            @Override public void visitInvokeDynamicInsn(String n, String d, org.objectweb.asm.Handle h, Object... a) { }
+                            @Override public void visitJumpInsn(int op, org.objectweb.asm.Label l) { }
+                            @Override public void visitLabel(org.objectweb.asm.Label l) { }
+                            @Override public void visitLdcInsn(Object v) { }
+                            @Override public void visitIincInsn(int v, int i) { }
+                            @Override public void visitTableSwitchInsn(int min, int max, org.objectweb.asm.Label d, org.objectweb.asm.Label... l) { }
+                            @Override public void visitLookupSwitchInsn(org.objectweb.asm.Label d, int[] k, org.objectweb.asm.Label[] l) { }
+                            @Override public void visitMultiANewArrayInsn(String d, int n) { }
+                            @Override public void visitTryCatchBlock(org.objectweb.asm.Label s, org.objectweb.asm.Label e, org.objectweb.asm.Label h, String t) { }
+                            @Override public void visitLocalVariable(String n, String d, String s, org.objectweb.asm.Label a, org.objectweb.asm.Label b, int i) { }
+                            @Override public void visitLineNumber(int ln, org.objectweb.asm.Label s) { }
+                            @Override public void visitMaxs(int a, int b) { }
+                        };
+                    }
+                };
+                cr.accept(cv, 0);
+                return cw.toByteArray();
+            }
+        };
+        INSTRUMENTATION.addTransformer(transformer, true);
+        try {
+            INSTRUMENTATION.retransformClasses(target);
+        } catch (Throwable t) {
+            fail("retransform failed for " + className + ": " + causeChain(t));
+            return;
+        } finally {
+            INSTRUMENTATION.removeTransformer(transformer);
+        }
+        out.println("{\"ok\":true,\"action\":\"patchDelegate\",\"class\":"
+            + jsonString(className) + ",\"method\":" + jsonString(methodName)
+            + ",\"backup\":" + jsonString(backupFile.getAbsolutePath())
+            + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static void doPatchRestore(String backupRootPath) {
+        if (INSTRUMENTATION == null) {
+            fail("instrumentation not available (agent loaded without JVMTI capabilities)");
+            return;
+        }
+        final File root = new File(backupRootPath);
+        if (!root.isDirectory()) { fail("backup dir not found: " + backupRootPath); return; }
+        final Map<String, byte[]> byName = new HashMap<String, byte[]>();
+        try {
+            collectClassFiles(root, root, byName);
+        } catch (Throwable t) {
+            fail("reading backups failed: " + causeChain(t));
+            return;
+        }
+        if (byName.isEmpty()) { fail("no backed-up classes under " + backupRootPath); return; }
+        List<Class<?>> targets = new ArrayList<Class<?>>();
+        for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
+            if (byName.containsKey(c.getName())) targets.add(c);
+        }
+        if (targets.isEmpty()) { fail("none of the backed-up classes are loaded"); return; }
+        ClassFileTransformer transformer = new ClassFileTransformer() {
+            public byte[] transform(ClassLoader loader, String cn, Class<?> c,
+                    ProtectionDomain pd, byte[] buf) {
+                if (c == null) return null;
+                byte[] orig = byName.get(c.getName());
+                return orig;
+            }
+        };
+        INSTRUMENTATION.addTransformer(transformer, true);
+        try {
+            INSTRUMENTATION.retransformClasses(targets.toArray(new Class<?>[0]));
+        } catch (Throwable t) {
+            fail("restore retransform failed: " + causeChain(t));
+            return;
+        } finally {
+            INSTRUMENTATION.removeTransformer(transformer);
+        }
+        out.println("{\"ok\":true,\"action\":\"patchRestore\",\"count\":" + targets.size()
+            + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static void collectClassFiles(File root, File dir, Map<String, byte[]> into)
+            throws Exception {
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File f : files) {
+            if (f.isDirectory()) {
+                collectClassFiles(root, f, into);
+            } else if (f.getName().endsWith(".class")) {
+                String rel = root.toPath().relativize(f.toPath()).toString();
+                String name = rel.substring(0, rel.length() - 6)
+                    .replace(File.separatorChar, '.');
+                into.put(name, Files.readAllBytes(f.toPath()));
+            }
+        }
+    }
+
+    private static String causeChain(Throwable t) {
+        StringBuilder sb = new StringBuilder();
+        for (Throwable c = t; c != null; c = c.getCause()) {
+            if (sb.length() > 0) sb.append(" <- ");
+            sb.append(c.getClass().getName());
+            if (c.getMessage() != null) sb.append(": ").append(c.getMessage());
+            if (c.getCause() == c) break;
+        }
+        return sb.toString();
+    }
+
+    // Delegate for General.Llamadas.grabarRegistro()V: the original only
+    // INSERTs a new g_llamadas row, so editing a loaded call never
+    // persisted. This replacement UPDATEs the loaded row (empacado == 1,
+    // Id from the grid model) and keeps the original INSERT for new calls.
+    public static void mcpLlamadasGrabarRegistro(Object self, Object[] args) {
+        try {
+            Object frm = gf(self, "frmPersona");
+            inv(frm, "grabar");
+            Object consultas = gf(self, "consultas");
+            Object xmt = gf(self, "xmt");
+            int empacado = ((Number) gf(self, "empacado")).intValue();
+            String[] lista = (String[]) gf(self, "listaServicios");
+            Object cbo = gf(self, "cboServicio");
+            int sel = ((Number) inv(cbo, "getSelectedIndex")).intValue();
+            String idServicio = lista[sel];
+            String numero = String.valueOf(inv(gf(self, "txtNumero"), "getText"));
+            String recibe = String.valueOf(inv(gf(self, "txtRecibeLlamada"), "getText"));
+            String detalle = String.valueOf(inv(gf(self, "txtDetalle"), "getText"));
+            String idPersona = String.valueOf(inv(frm, "getIdPersona"));
+            Object txtNo = null;
+            try {
+                txtNo = Class.forName("Acceso.Principal").getField("txtNo").get(null);
+            } catch (Throwable ignored) {
+            }
+            if (empacado == 1) {
+                String idLlamada = loadedLlamadaId(self, txtNo);
+                String sql = "UPDATE g_llamadas SET Id_TipoServicio='" + idServicio
+                    + "', Numero='" + escSql(numero)
+                    + "', NbrePersonaContesta='" + escSql(recibe)
+                    + "', Detalle='" + escSql(detalle)
+                    + "' WHERE Id=" + idLlamada + " AND Id_Persona='" + idPersona + "'";
+                inv(consultas, "ejecutaSQLUpdate", sql);
+            } else {
+                java.text.SimpleDateFormat fmt =
+                    (java.text.SimpleDateFormat) gf(xmt, "formatoAMDH24");
+                Object now = inv(xmt, "getFechaActual");
+                String fecha = fmt.format((java.util.Date) now);
+                Object dto = Class.forName("Acceso.Principal")
+                    .getField("usuarioSistemaDTO").get(null);
+                String idUsu = String.valueOf(inv(dto, "getIdUsuarioSistema"));
+                String login = String.valueOf(inv(dto, "getLogin"));
+                String sql = "INSERT INTO g_llamadas (FechaLlamada, Id_Persona, "
+                    + "Id_TipoServicio, Numero, NbrePersonaContesta, Detalle, Fecha, "
+                    + "Id_PersonaL, UsuarioS) VALUES('" + fecha + "','" + idPersona
+                    + "','" + idServicio + "','" + escSql(numero) + "','"
+                    + escSql(recibe) + "','" + escSql(detalle) + "','" + fecha
+                    + "','" + idUsu + "','" + escSql(login) + "')";
+                String newId = String.valueOf(inv(consultas, "ejecutarSQLId", sql));
+                if (txtNo != null) inv(txtNo, "setText", newId);
+            }
+            inv(consultas, "cerrarConexionBd");
+            inv(self, "mActulizarFechaFaltante");
+        } catch (Throwable t) {
+            throw new RuntimeException("mcpLlamadasGrabarRegistro: " + causeChain(t), t);
+        }
+    }
+
+    private static String loadedLlamadaId(Object self, Object txtNo) throws Exception {
+        try {
+            Object modelo = gf(self, "modelo");
+            int fila = ((Number) gf(self, "fila")).intValue();
+            Object v = ((javax.swing.table.DefaultTableModel) modelo).getValueAt(fila, 6);
+            if (v != null) {
+                String s = String.valueOf(v).trim();
+                if (s.matches("\\d+")) return s;
+            }
+        } catch (Throwable ignored) {
+        }
+        if (txtNo != null) {
+            Object t = inv(txtNo, "getText");
+            if (t != null && t.toString().trim().matches("\\d+")) return t.toString().trim();
+        }
+        throw new IllegalStateException("loaded Id_Llamada not found");
+    }
+
+    private static String escSql(String s) {
+        return s == null ? "" : s.replace("'", "''");
+    }
+
+    private static Object gf(Object o, String field) throws Exception {
+        Class<?> c = o.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(field);
+                f.setAccessible(true);
+                return f.get(o);
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            }
+        }
+        throw new NoSuchFieldException(field + " on " + o.getClass().getName());
+    }
+
+    private static Object inv(Object o, String name, Object... a) throws Exception {
+        Class<?> c = o.getClass();
+        while (c != null) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals(name) || m.getParameterCount() != a.length) continue;
+                try {
+                    m.setAccessible(true);
+                    return m.invoke(o, a);
+                } catch (IllegalArgumentException e) {
+                    // wrong overload, keep searching
+                }
+            }
+            c = c.getSuperclass();
+        }
+        throw new NoSuchMethodException(name + " on " + o.getClass().getName());
     }
 
     private static String[] parseLine(String line) {
