@@ -161,6 +161,7 @@ public static class Cua
                 "clipboard_set_image" => ClipboardSetImage(args),
                 "clipboard_set_files" => ClipboardSetFiles(args),
                 "window" => WindowControl(args),
+                "panel" => PanelJob(args),
                 "send_hotkey" => SendHotkey(args),
                 "drag" => Drag(args),
                 "element_screenshot" => ElementScreenshot(args),
@@ -1386,6 +1387,37 @@ public static class Cua
         thread.Join();
         if (captured is not null) throw captured;
         return result!;
+    }
+
+    /// <summary>
+    /// panel: dock (operation=show) or remove (operation=hide) a small
+    /// control panel inside the target Java window — inside the SUMINISTRO
+    /// internal frame when open, else the main frame. Temporary by design:
+    /// it lives only in the running JVM and vanishes on app restart.
+    /// </summary>
+    private static Dictionary<string, object?> PanelJob(JsonElement p)
+    {
+        RequireConfirm(p, "panel");
+        var op = (Fs.ReadString(p, "operation") ?? "show").ToLowerInvariant();
+        var hwnd = ResolveHwnd(p);
+        var pid = Win32.PidOf(hwnd.ToInt64());
+        if (op == "hide")
+        {
+            var (okH, errH) = JavaAwt.HidePanel(hwnd, pid);
+            if (!okH) throw new InvalidOperationException(errH ?? "panel hide failed");
+            return new Dictionary<string, object?>
+            {
+                ["ok"] = true, ["via"] = "awt", ["operation"] = "hide",
+            };
+        }
+        if (op != "show")
+            throw new InvalidOperationException("panel requires operation 'show' or 'hide'");
+        var (okS, errS, host) = JavaAwt.ShowPanel(hwnd, pid);
+        if (!okS) throw new InvalidOperationException(errS ?? "panel show failed");
+        return new Dictionary<string, object?>
+        {
+            ["ok"] = true, ["via"] = "awt", ["operation"] = "show", ["host"] = host ?? "",
+        };
     }
 
     /// <summary>window: close / minimize / maximize / restore / move / resize by hwnd.</summary>

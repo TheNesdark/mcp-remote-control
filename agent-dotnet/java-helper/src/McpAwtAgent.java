@@ -1,8 +1,11 @@
+import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Container;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Window;
+import java.awt.event.ActionEvent;
+import java.awt.event.ActionListener;
 import java.io.FileOutputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
@@ -13,8 +16,15 @@ import java.util.Base64;
 import java.util.List;
 import javax.accessibility.AccessibleContext;
 import javax.swing.AbstractButton;
+import javax.swing.BorderFactory;
+import javax.swing.BoxLayout;
+import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JFrame;
+import javax.swing.JLabel;
+import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JTabbedPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.JTree;
@@ -106,6 +116,11 @@ public class McpAwtAgent {
             doSetText(wins, arg1, value);
         } else if ("table".equals(mode)) {
             doTable(wins, arg1);
+        } else if ("panel".equals(mode)) {
+            doShowPanel(wins);
+        } else if ("panelClose".equals(mode)) {
+            boolean found = hidePanel();
+            out.println("{\"ok\":true,\"action\":\"panel-hide\",\"found\":" + found + ",\"windows\":[],\"nodes\":[]}");
         } else {
             dumpJson(wins);
         }
@@ -363,6 +378,209 @@ public class McpAwtAgent {
             if (p == null) return "";
             Object last = p.getLastPathComponent();
             return last == null ? "" : String.valueOf(last);
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    // ---- embedded panel --------------------------------------------------
+    // A small control panel docked at the bottom of the target app's main
+    // frame (added to its content pane, so the app's own layout manager
+    // sizes it and nothing else is disturbed). Its buttons drive the app
+    // through the same component search this agent uses for dumps/actions.
+    // Removing it is panelClose (or its own "Cerrar panel" button); it does
+    // not persist across an app restart.
+
+    private static void doShowPanel(List<WinRec> wins) {
+        // Preferred host: the SUMINISTRO internal frame itself (the panel
+        // becomes a temporary south strip inside that Genoma panel, added
+        // at runtime and removed by panelClose / its own Cerrar button).
+        Container content = findSuministroContent(wins);
+        String host = "suministro";
+        if (content == null) {
+            Window target = null;
+            long bestArea = -1;
+            for (WinRec wr : wins) {
+                if (wr.window instanceof JFrame) {
+                    long area = (long) wr.window.getWidth() * wr.window.getHeight();
+                    if (area > bestArea) { bestArea = area; target = wr.window; }
+                }
+            }
+            if (target == null) { fail("no showing JFrame to dock the panel into"); return; }
+            content = ((JFrame) target).getContentPane();
+            host = "main-frame";
+        }
+        hidePanel();
+        JPanel panel = buildPanel();
+        content.add(panel, BorderLayout.SOUTH);
+        content.revalidate();
+        content.repaint();
+        out.println("{\"ok\":true,\"action\":\"panel-show\",\"host\":" + jsonString(host)
+            + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    private static Container findSuministroContent(List<WinRec> wins) {
+        for (WinRec wr : wins) {
+            for (Rec r : wr.recs) {
+                if (r.comp instanceof javax.swing.JInternalFrame) {
+                    javax.swing.JInternalFrame f = (javax.swing.JInternalFrame) r.comp;
+                    String t = f.getTitle();
+                    if (t != null && t.trim().equalsIgnoreCase("SUMINISTRO")) {
+                        return f.getContentPane();
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JPanel buildPanel() {
+        final JLabel estado = new JLabel("Listo");
+        estado.setName("mcpPanelEstado");
+        final JTextField termino = new JTextField(24);
+        termino.setName("mcpPanelTermino");
+
+        JButton bParam = new JButton("Ir a Parametrización");
+        bParam.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                estado.setText(clickButtonByText("Parametrización")
+                    ? "Parametrización: OK" : "No encontrado: Parametrización");
+            }
+        });
+        JButton bSuministro = new JButton("Abrir Suministro");
+        bSuministro.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                estado.setText(openTreeLeaf("Suministro")
+                    ? "Suministro: seleccionado" : "No encontrado: Suministro");
+            }
+        });
+        JButton bBuscar = new JButton("Buscar medicamento");
+        bBuscar.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                String t = termino.getText().trim();
+                if (t.length() == 0) {
+                    estado.setText("Escribe un medicamento");
+                    return;
+                }
+                selectTabByTitle("BÚSQUEDA");
+                boolean campo = setFieldByAccName("Nombre", t);
+                boolean boton = clickButtonByText("Buscar");
+                estado.setText(campo && boton ? "Buscando: " + t : "No se pudo completar la búsqueda");
+            }
+        });
+        JButton bCerrar = new JButton("Cerrar panel");
+        bCerrar.addActionListener(new ActionListener() {
+            public void actionPerformed(ActionEvent e) {
+                hidePanel();
+            }
+        });
+
+        JPanel panel = new JPanel();
+        panel.setName("mcpPanel");
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
+        panel.setBorder(BorderFactory.createTitledBorder("Panel MCP (agente)"));
+        JLabel titulo = new JLabel("Control de esta ventana — el panel se quita con Cerrar");
+        titulo.setName("mcpPanelTitulo");
+        panel.add(titulo);
+        JPanel fila1 = new JPanel();
+        fila1.add(new JLabel("Medicamento:"));
+        fila1.add(termino);
+        fila1.add(bBuscar);
+        panel.add(fila1);
+        JPanel fila2 = new JPanel();
+        fila2.add(bParam);
+        fila2.add(bSuministro);
+        fila2.add(bCerrar);
+        panel.add(fila2);
+        panel.add(estado);
+        return panel;
+    }
+
+    private static boolean hidePanel() {
+        for (WinRec wr : collectWindows()) {
+            for (Rec r : wr.recs) {
+                if ("mcpPanel".equals(r.comp.getName())) {
+                    Container parent = r.comp.getParent();
+                    if (parent != null) {
+                        parent.remove(r.comp);
+                        parent.revalidate();
+                        parent.repaint();
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean clickButtonByText(String text) {
+        for (WinRec wr : collectWindows()) {
+            for (Rec r : wr.recs) {
+                if (r.treeRow >= 0 || !(r.comp instanceof AbstractButton)) continue;
+                String acc = cleanText(accNameOf(r.comp));
+                String txt = cleanText(textOf(r.comp));
+                if (acc.equalsIgnoreCase(text) || txt.equalsIgnoreCase(text)) {
+                    ((AbstractButton) r.comp).doClick();
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean openTreeLeaf(String label) {
+        for (WinRec wr : collectWindows()) {
+            for (Rec r : wr.recs) {
+                if (r.treeRow < 0 || !(r.comp instanceof JTree)) continue;
+                if (!label.equalsIgnoreCase(treeRowLabel((JTree) r.comp, r.treeRow))) continue;
+                JTree tree = (JTree) r.comp;
+                TreePath p = tree.getPathForRow(r.treeRow);
+                if (p == null) return false;
+                tree.setSelectionPath(p);
+                tree.scrollPathToVisible(p);
+                tree.requestFocusInWindow();
+                pressEnterKey();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean selectTabByTitle(String title) {
+        for (WinRec wr : collectWindows()) {
+            for (Rec r : wr.recs) {
+                if (!(r.comp instanceof JTabbedPane)) continue;
+                JTabbedPane tabs = (JTabbedPane) r.comp;
+                for (int i = 0; i < tabs.getTabCount(); i++) {
+                    String t = tabs.getTitleAt(i);
+                    if (t != null && t.trim().equalsIgnoreCase(title)) {
+                        tabs.setSelectedIndex(i);
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean setFieldByAccName(String accName, String value) {
+        for (WinRec wr : collectWindows()) {
+            for (Rec r : wr.recs) {
+                if (!(r.comp instanceof javax.swing.text.JTextComponent)) continue;
+                if (r.comp instanceof JPasswordField) continue;
+                if (accName.equalsIgnoreCase(cleanText(accNameOf(r.comp)))) {
+                    ((javax.swing.text.JTextComponent) r.comp).setText(value);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static String accNameOf(Component c) {
+        try {
+            AccessibleContext ac = c.getAccessibleContext();
+            return ac != null && ac.getAccessibleName() != null ? ac.getAccessibleName() : "";
         } catch (Throwable t) {
             return "";
         }

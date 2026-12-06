@@ -561,6 +561,27 @@ export function registerAgentCuaTools(
   });
 
   registerCuaJobTool(server, hub, audit, {
+    name: "agent_cua_panel",
+    title: "Dock or remove a control panel inside a Java window (CUA engine)",
+    description:
+      "Adds (operation=show) a small MCP control panel inside the target Java window — at the bottom of " +
+      "the SUMINISTRO internal frame when it is open, otherwise the main frame — or removes it " +
+      "(operation=hide). The panel's buttons drive the app itself (open Parametrización/Suministro, " +
+      "search a medication by name). Temporary by design: it lives only in the running JVM and " +
+      "disappears when the app restarts; removing it restores the layout exactly. Requires confirm: true.",
+    inputSchema: {
+      agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
+      operation: z.enum(["show", "hide"]).describe("show docks the panel, hide removes it."),
+      window_id: windowIdSchema,
+      pid: pidSchema,
+      confirm: confirmSchema,
+      timeoutMs: timeoutSchema,
+    },
+    sidecarTool: "panel",
+    validate: (args) => (args.confirm ? null : "requires confirm: true"),
+  });
+
+  registerCuaJobTool(server, hub, audit, {
     name: "agent_cua_send_hotkey",
     title: "Send a keyboard shortcut in one step (CUA engine)",
     description:

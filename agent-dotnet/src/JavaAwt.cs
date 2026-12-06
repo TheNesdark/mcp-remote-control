@@ -265,6 +265,33 @@ public static class JavaAwt
         return hits;
     }
 
+    /// <summary>Docks the MCP panel inside the target app (SUMINISTRO frame if open).</summary>
+    public static (bool Ok, string? Error, string? Host) ShowPanel(IntPtr hwnd, int pid)
+    {
+        var json = RunHelper(pid, "panel", null, null, out var error);
+        InvalidateCache(pid);
+        var (ok, err) = ParseOk(json, error, "panel");
+        string? host = null;
+        if (ok && json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("host", out var h)) host = h.GetString();
+            }
+            catch (Exception) { }
+        }
+        return (ok, err, host);
+    }
+
+    /// <summary>Removes the MCP panel docked by ShowPanel, if present.</summary>
+    public static (bool Ok, string? Error) HidePanel(IntPtr hwnd, int pid)
+    {
+        var json = RunHelper(pid, "panelClose", null, null, out var error);
+        InvalidateCache(pid);
+        return ParseOk(json, error, "panelClose");
+    }
+
     private static (bool Ok, string? Error) ParseOk(string? json, string? runError, string mode)
     {
         if (json is null) return (false, runError ?? $"{mode} failed");
