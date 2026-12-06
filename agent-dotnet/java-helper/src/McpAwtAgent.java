@@ -1303,6 +1303,91 @@ public class McpAwtAgent {
         }
     }
 
+    // Delegate for General.Llamadas.agregarFilaAlGrid()V: the original
+    // validates fields and then refuses to save when Principal.txtNo is
+    // not empty ("Llamada graba..."), which blocks editing a loaded call
+    // before grabarRegistro() is ever reached. This replacement keeps the
+    // field validations for NEW rows (empacado == 0) and, for a LOADED row
+    // (empacado == 1), skips that guard and goes straight to grabar()
+    // (whose grabarRegistro delegate UPDATEs the existing row).
+    public static void mcpLlamadasAgregarFila(Object self, Object[] args) {
+        StringBuilder dlog = new StringBuilder("--- agregarFilaAlGrid delegate ---\n");
+        try {
+            int empacado = ((Number) gf(self, "empacado")).intValue();
+            Object xmt = gf(self, "xmt");
+            Object txtFecha = gf(self, "txtFecha");
+            dlog.append("empacado=").append(empacado).append("\n");
+            if (inv(txtFecha, "getDate") == null) {
+                inv(xmt, "mostrarMensaje", "Por favor digite una Fecha");
+                inv(txtFecha, "requestFocus");
+                dlog.append("abort: sin fecha\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            Object cboServicio = gf(self, "cboServicio");
+            int selSer = ((Number) inv(cboServicio, "getSelectedIndex")).intValue();
+            if (selSer < 0) {
+                inv(xmt, "mostrarMensaje", "Por favor seleccione el Servicio por el cual Llama");
+                inv(cboServicio, "requestFocus");
+                dlog.append("abort: sin servicio\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            String numero = String.valueOf(inv(gf(self, "txtNumero"), "getText"));
+            if (numero.isEmpty()) {
+                inv(xmt, "mostrarMensaje", "Por favor escriba el número de Cita o Faltante");
+                inv(gf(self, "txtNumero"), "requestFocus");
+                dlog.append("abort: sin numero\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            if (String.valueOf(inv(gf(self, "txtRecibeLlamada"), "getText")).isEmpty()) {
+                inv(xmt, "mostrarMensaje", "Por favor escriba el nombre de quien contesta la Llamada");
+                inv(gf(self, "txtRecibeLlamada"), "requestFocus");
+                dlog.append("abort: sin persona\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            if (String.valueOf(inv(gf(self, "txtDetalle"), "getText")).isEmpty()) {
+                inv(xmt, "mostrarMensaje", "Por favor escriba un Detalle de la Llamada");
+                inv(gf(self, "txtDetalle"), "requestFocus");
+                dlog.append("abort: sin detalle\n");
+                delegateLog(dlog.toString());
+                return;
+            }
+            if (empacado != 1) {
+                Object txtNo = Class.forName("Acceso.Principal").getField("txtNo").get(null);
+                String no = String.valueOf(inv(txtNo, "getText"));
+                if (!no.isEmpty()) {
+                    inv(xmt, "mostrarMensaje", "Llamada grabada anteriormente");
+                    dlog.append("abort: txtNo no vacio=").append(no).append("\n");
+                    delegateLog(dlog.toString());
+                    return;
+                }
+                String[] lista = (String[]) gf(self, "listaServicios");
+                if ("7".equals(lista[selSer]) && "0".equals(numero)) {
+                    inv(xmt, "mostrarMensaje", "Falta N° de Pendiente");
+                    inv(gf(self, "txtNumero"), "requestFocus");
+                    dlog.append("abort: servicio 7 sin numero\n");
+                    delegateLog(dlog.toString());
+                    return;
+                }
+            }
+            inv(self, "grabar");
+            Object tabs = gf(self, "jTabbedPane1");
+            int tab = ((Number) inv(tabs, "getSelectedIndex")).intValue();
+            if (tab == 1) inv(self, "mGrabarNovedad");
+            dlog.append("OK grabar() tab=").append(tab).append("\n");
+            delegateLog(dlog.toString());
+        } catch (Throwable t) {
+            java.io.StringWriter sw = new java.io.StringWriter();
+            t.printStackTrace(new PrintWriter(sw));
+            dlog.append("ERROR ").append(causeChain(t)).append("\n").append(sw.toString());
+            delegateLog(dlog.toString());
+            throw new RuntimeException("mcpLlamadasAgregarFila: " + causeChain(t), t);
+        }
+    }
+
     private static String loadedLlamadaId(Object self, Object txtNo) throws Exception {
         try {
             Object modelo = gf(self, "modelo");
