@@ -477,6 +477,41 @@ public static class Cua
         || role.Contains("combo box", StringComparison.OrdinalIgnoreCase)
         || role.Contains("tree item", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Priority of an AWT node when the element budget is tight.</summary>
+    private static int AwtTier(AwtNode n) =>
+        string.IsNullOrWhiteSpace(n.DisplayName) ? 3 :
+        n.Showing ? 0 :
+        IsActionableRole(n.AccRole) ? 1 : 2;
+
+    private static bool RectsOverlap(
+        int ax, int ay, int aw, int ah, int bx, int by, int bw, int bh)
+    {
+        var ix = Math.Min(ax + aw, bx + bw) - Math.Max(ax, bx);
+        var iy = Math.Min(ay + ah, by + bh) - Math.Max(ay, by);
+        if (ix <= 0 || iy <= 0) return false;
+        var inter = (long)ix * iy;
+        var smaller = Math.Min((long)aw * ah, (long)bw * bh);
+        return smaller > 0 && inter * 2 >= smaller;
+    }
+
+    /// <summary>True when a JAB node already describes this AWT node.</summary>
+    private static bool DuplicatesJab(AwtNode node, List<JabNode> jab)
+    {
+        var folded = JavaAwt.Fold(node.DisplayName);
+        if (folded.Length == 0) return false;
+        return jab.Any(j => JavaAwt.Fold(j.Name) == folded &&
+            RectsOverlap(node.X, node.Y, node.Width, node.Height, j.X, j.Y, j.Width, j.Height));
+    }
+
+    /// <summary>True when an AWT node already describes this JAB node.</summary>
+    private static bool DuplicatesAwt(JabNode node, List<AwtNode> awt)
+    {
+        var folded = JavaAwt.Fold(node.Name);
+        if (folded.Length == 0) return false;
+        return awt.Any(a => JavaAwt.Fold(a.DisplayName) == folded &&
+            RectsOverlap(node.X, node.Y, node.Width, node.Height, a.X, a.Y, a.Width, a.Height));
+    }
+
     /// <summary>
     /// True for a Java (AWT/Swing) window. Those expose nothing through
     /// UIA3, so they are read through the Java Access Bridge instead.
@@ -539,15 +574,47 @@ public static class Cua
 
         Walk(window, 0);
 
-        // Java (Swing/AWT) apps expose nothing through UIA3, but they do
-        // through the Java Access Bridge: read that tree instead.
+        // Java (Swing/AWT) apps expose nothing through UIA3. Two trees can
+        // describe them: the Java Access Bridge (accessible contexts) and the
+        // AWT component hierarchy (the real Swing components, walked on the
+        // EDT by an attached helper agent). The bridge misses custom
+        // containers whose accessible context reports no children (OutlookBar
+        // tabs, hand-painted panels), so AWT is the primary source here and
+        // JAB only contributes nodes AWT did not already cover.
         var hwnd = new IntPtr(window.Properties.NativeWindowHandle.ValueOrDefault.ToInt64());
         var jab = IsJavaWindow(window) ? JavaAccessBridge.ReadTree(hwnd) : new List<JabNode>();
+        List<AwtNode> awt = new();
+        string? awtError = null;
+        if (IsJavaWindow(window))
+        {
+            awt = JavaAwt.ReadTree(hwnd, window.Properties.ProcessId.ValueOrDefault, out awtError);
+        }
+        if (awt.Count > 0)
+        {
+            // Named, showing elements first: the caller's budget is spent on
+            // things it can find and click, not on unnamed containers.
+            var ordered = awt.Select((n, i) => (n, i))
+                .OrderBy(t => AwtTier(t.n))
+                .ThenBy(t => t.i);
+            foreach (var (node, _) in ordered)
+            {
+                if (lines.Count >= maxElements) break;
+                var display = node.DisplayName;
+                if (string.IsNullOrWhiteSpace(display) && !IsActionableRole(node.AccRole)) continue;
+                if (DuplicatesJab(node, jab)) continue;
+                var indent = new string(' ', Math.Min(node.Depth, 20) * 2);
+                lines.Add(
+                    $"{indent}- [{node.ControlType}] {display} " +
+                    $"awt={node.AccRole} screen({node.X},{node.Y} {node.Width}x{node.Height})");
+                count++;
+            }
+        }
         if (jab.Count > 0)
         {
             foreach (var node in jab)
             {
                 if (lines.Count >= maxElements) break;
+                if (DuplicatesAwt(node, awt)) continue;
                 lines.Add(
                     $"{new string(' ', node.Depth * 2)}- [{node.ControlType}] {node.Name} " +
                     $"jab={node.Role} screen({node.X},{node.Y} {node.Width}x{node.Height})");
@@ -564,14 +631,18 @@ public static class Cua
             ["class"] = window.ClassName,
             ["element_count"] = count,
             ["tree"] = string.Join("\n", lines),
-            ["engine"] = jab.Count > 0 ? "uia+jab" : "uia",
+            ["engine"] = awt.Count > 0 && jab.Count > 0 ? "uia+awt+jab"
+                : awt.Count > 0 ? "uia+awt"
+                : jab.Count > 0 ? "uia+jab" : "uia",
+            ["awt_count"] = awt.Count,
         };
 
         if (uiaError is not null) meta["uia_error"] = uiaError;
+        if (awtError is not null) meta["awt_error"] = awtError;
 
         // Nothing at all from UIA means the root itself could not be read: say
         // so instead of answering with an empty window.
-        if (count == 0 && jab.Count == 0)
+        if (count == 0 && jab.Count == 0 && awt.Count == 0)
         {
             throw new ToolError(ToolError.Codes.Internal,
                 $"UIA could not read the window: {uiaError ?? "it returned no elements"}",
@@ -731,6 +802,47 @@ public static class Cua
                 : new IntPtr(ResolveWindow(p).Properties.NativeWindowHandle.ValueOrDefault.ToInt64());
             if (jabRoot != IntPtr.Zero && IsJavaWindow(root))
             {
+                // AWT first: the real component tree sees custom containers
+                // (OutlookBar tabs, hand-painted panels) whose accessible
+                // context reports no children, so the bridge would miss them.
+                var awtMatches = JavaAwt.Find(
+                    jabRoot, root.Properties.ProcessId.ValueOrDefault,
+                    name, className, controlType, Fs.ReadInt(p, "max_results") ?? 20);
+                if (awtMatches.Count > 0)
+                {
+                    var awtNth = Fs.ReadInt(p, "nth") ?? 0;
+                    if (awtNth < 0 || awtNth >= awtMatches.Count)
+                        throw new InvalidOperationException($"nth {awtNth} out of range ({awtMatches.Count} matches)");
+                    var awtNode = awtMatches[awtNth];
+                    return new Dictionary<string, object?>
+                    {
+                        ["ok"] = true,
+                        ["matches"] = awtMatches.Count,
+                        ["via"] = "awt",
+                        ["element"] = new Dictionary<string, object?>
+                        {
+                            ["name"] = awtNode.DisplayName,
+                            ["class_name"] = awtNode.ClassName,
+                            ["control_type"] = awtNode.ControlType,
+                            ["description"] = awtNode.AccName,
+                            ["bounds"] = new Dictionary<string, object?>
+                            {
+                                ["x"] = awtNode.X,
+                                ["y"] = awtNode.Y,
+                                ["width"] = awtNode.Width,
+                                ["height"] = awtNode.Height,
+                            },
+                        },
+                        ["click_point"] = new Dictionary<string, object?>
+                        {
+                            ["x"] = awtNode.X + awtNode.Width / 2,
+                            ["y"] = awtNode.Y + awtNode.Height / 2,
+                        },
+                        ["index"] = awtNode.Index,
+                        ["actionable"] = IsActionableRole(awtNode.AccRole),
+                        ["showing"] = awtNode.Showing,
+                    };
+                }
                 var jabMatches = JavaAccessBridge.Find(jabRoot, name, className, controlType, Fs.ReadInt(p, "max_results") ?? 20);
                 if (jabMatches.Count > 0)
                 {

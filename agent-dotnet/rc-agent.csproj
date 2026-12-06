@@ -106,5 +106,38 @@
     <PackageReference Include="FlaUI.UIA3" Version="4.0.0" />
   </ItemGroup>
 
+  <!--
+    Java AWT helper (java-helper/): a tiny read-only agent jar, embedded in
+    the exe and attached to target JVMs at runtime to walk their AWT
+    component tree (see JavaAwt.cs). Building it needs a JDK on PATH
+    (javac + jar); without one the build warns and ships without the
+    helper, and JavaAwt falls back to the Java Access Bridge alone.
+    The attach launcher is compiled for Java 11+ (jdk.attach module);
+    the in-target agent is compiled for Java 8.
+  -->
+  <PropertyGroup>
+    <JavaHelperJavac Condition="'$(JavaHelperJavac)'==''">javac</JavaHelperJavac>
+    <JavaHelperJar Condition="'$(JavaHelperJar)'==''">jar</JavaHelperJar>
+  </PropertyGroup>
+
+  <Target Name="BuildJavaHelper" BeforeTargets="CoreCompile">
+    <MakeDir Directories="java-helper/build/classes" />
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
+          Command="$(JavaHelperJavac) --release 8 -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAgent.java&quot;"
+          ContinueOnError="true" />
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
+          Command="$(JavaHelperJavac) --release 11 --add-modules jdk.attach -d &quot;java-helper/build/classes&quot; &quot;java-helper/src/McpAwtAttach.java&quot;"
+          ContinueOnError="true" />
+    <Exec WorkingDirectory="$(MSBuildThisFileDirectory)"
+          Condition="Exists('$(MSBuildThisFileDirectory)java-helper/build/classes/McpAwtAgent.class')"
+          Command="$(JavaHelperJar) --create --file &quot;java-helper/build/mcp-awt-helper.jar&quot; --manifest &quot;java-helper/AgentManifest.mf&quot; -C &quot;java-helper/build/classes&quot; ."
+          ContinueOnError="true" />
+    <Warning Condition="!Exists('java-helper/build/mcp-awt-helper.jar')"
+             Text="Java AWT helper jar was not built (JDK javac/jar required on PATH); the agent will fall back to the Java Access Bridge for Java windows." />
+    <ItemGroup Condition="Exists('$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar')">
+      <EmbeddedResource Include="$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar"
+                        LogicalName="McpAwtHelper.jar" />
+    </ItemGroup>
+  </Target>
 
 </Project>

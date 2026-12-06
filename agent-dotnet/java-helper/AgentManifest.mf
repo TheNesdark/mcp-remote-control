@@ -1,0 +1,3 @@
+Agent-Class: McpAwtAgent
+Can-Redefine-Classes: false
+Can-Retransform-Classes: false

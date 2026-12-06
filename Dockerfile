@@ -22,6 +22,17 @@
 # instalan a mano en esos equipos (ver docs/OPERATIONS.md).
 
 # ---------------------------------------------------------------------------
+# 0a) helper Java del agente (lectura del árbol AWT de apps Swing)
+# ---------------------------------------------------------------------------
+FROM eclipse-temurin:21-jdk AS java-builder
+WORKDIR /src
+COPY agent-dotnet/java-helper ./java-helper
+RUN javac --release 8 -d build/classes java-helper/src/McpAwtAgent.java \
+ && javac --release 11 --add-modules jdk.attach -d build/classes java-helper/src/McpAwtAttach.java \
+ && jar --create --file build/mcp-awt-helper.jar --manifest java-helper/AgentManifest.mf -C build/classes . \
+ && mkdir -p /out && cp build/mcp-awt-helper.jar /out/mcp-awt-helper.jar
+
+# ---------------------------------------------------------------------------
 # 0) agente Windows (.NET 8, self-contained para win-x64)
 # ---------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS agent-builder
@@ -31,6 +42,9 @@ COPY agent-dotnet ./agent-dotnet
 # este archivo el binario sale como 1.0.0 y los agentes rechazan el OTA
 # ("the build is 1.0.0, the hub announced X").
 COPY shared/version.ts ./shared/version.ts
+# El jar del helper AWT ya compilado: el csproj lo embebe tal cual (aquí no
+# hay JDK; su target BuildJavaHelper solo lo regenera si javac existe).
+COPY --from=java-builder /out/mcp-awt-helper.jar ./agent-dotnet/java-helper/build/mcp-awt-helper.jar
 RUN dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
       -p:EnableWindowsTargeting=true \
       -p:IncludeNativeLibrariesForSelfExtract=true \

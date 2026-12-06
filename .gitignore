@@ -13,3 +13,4 @@ recordings/
 # .NET agent port build output
 agent-dotnet/bin/
 agent-dotnet/obj/
+agent-dotnet/java-helper/build/
