@@ -1186,7 +1186,18 @@ public static class Cua
     {
         var maxRows = Math.Clamp(Fs.ReadInt(p, "max_rows") ?? 200, 1, 5_000);
         var maxCells = Math.Clamp(Fs.ReadInt(p, "max_cells") ?? 5_000, 1, 50_000);
-        var root = ResolveElement(p);
+        AutomationElement root;
+        try
+        {
+            root = ResolveElement(p);
+        }
+        catch (Exception)
+        {
+            // Java windows expose no UIA elements to resolve criteria by:
+            // fall back to the window itself so the AWT table path below
+            // can still run.
+            root = ResolveWindow(p);
+        }
 
         // 1) Preferred: the real grid pattern (tells us rows AND columns).
         if (root.Patterns.Grid.TryGetPattern(out var grid))
