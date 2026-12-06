@@ -139,6 +139,11 @@
           ContinueOnError="true" />
     <Warning Condition="!Exists('java-helper/build/mcp-awt-helper.jar')"
              Text="Java AWT helper jar was not built (JDK javac/jar required on PATH); the agent will fall back to the Java Access Bridge for Java windows." />
+    <!-- Fail-fast for production builds (Docker passes RequireJavaHelper=true):
+         a silently stale/missing helper shipped once and cost a full deploy
+         cycle to discover. -->
+    <Error Condition="'$(RequireJavaHelper)'=='true' AND !Exists('$(MSBuildThisFileDirectory)java-helper/build/mcp-awt-helper.jar')"
+           Text="Java helper jar missing after BuildJavaHelper (RequireJavaHelper=true)." />
   </Target>
 
   <!--

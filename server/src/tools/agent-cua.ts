@@ -41,6 +41,9 @@ interface CuaArgsBag {
   class_name?: string;
   control_type?: string;
   nth?: number;
+  near_x?: number;
+  near_y?: number;
+  filter?: string;
   whole_desktop?: boolean;
   value?: string;
   text?: string;
@@ -118,6 +121,17 @@ function registerCuaJobTool(
       validate: def.validate ? (args) => def.validate?.(args) ?? null : undefined,
       timeoutMs: (args) => args.timeoutMs,
       buildParams: (args) => ({ tool: def.sidecarTool, args: cuaArgs(args) }),
+      // Retry only idempotent operations on transient transport resets:
+      // a lost response may mean the job already ran on the agent.
+      retries: (args) => {
+        const op = (args as { operation?: string }).operation ?? "";
+        if (def.sidecarTool === "panel")
+          return ["show", "hide", "setProp", "hotpatch", "hotpatchRestore", "hotpatchReapply", "probeClass"].includes(op) ? 1 : 0;
+        if (["list_windows", "get_window_state", "find_element", "read_value", "table_read"].includes(def.sidecarTool))
+          return 2;
+        if (def.sidecarTool === "set_value") return 1;
+        return 0;
+      },
       buildResult: (outcome) => ({
         jobId: outcome.jobId,
         ...(outcome.meta ?? {}),
@@ -184,6 +198,7 @@ export function registerAgentCuaTools(
       bridge: bridgeSchema,
       pid: pidSchema,
       max_elements: z.number().int().min(10).max(300).optional().describe("Element cap (default 80)."),
+      filter: z.string().max(256).optional().describe("Only return tree lines containing this text (case-insensitive), e.g. 'Invima' — useful on windows with more elements than the cap."),
       include_screenshot: z.boolean().optional().describe("Also capture the window as a PNG."),
       timeoutMs: timeoutSchema,
     },
@@ -308,6 +323,8 @@ export function registerAgentCuaTools(
     class_name: z.string().max(256).optional().describe("Substring of the window class name."),
     control_type: z.string().max(64).optional().describe("Exact UIA control type (e.g. Button, Edit, DataItem)."),
     nth: z.number().int().min(0).max(50).optional().describe("Which match to use (default 0)."),
+    near_x: z.number().int().optional().describe("Optional screen X: matches are ordered by distance of their centre to (near_x, near_y), nearest first."),
+    near_y: z.number().int().optional().describe("Optional screen Y (see near_x)."),
     whole_desktop: z.boolean().optional().describe("Search the whole desktop instead of one window."),
     jab_index: z
       .number()
@@ -334,9 +351,9 @@ export function registerAgentCuaTools(
   };
   const criteriaError = (args: object): string | null => {
     const a = args as Record<string, unknown>;
-    return a.name || a.automation_id || a.class_name || a.control_type || a.jab_index !== undefined || a.awt_index !== undefined
+    return a.name || a.automation_id || a.class_name || a.control_type || a.jab_index !== undefined || a.awt_index !== undefined || a.near_x !== undefined
       ? null
-      : "provide at least one of name, automation_id, class_name, control_type, jab_index, awt_index";
+      : "provide at least one of name, automation_id, class_name, control_type, jab_index, awt_index, near_x";
   };
 
   registerCuaJobTool(server, hub, audit, {
@@ -592,7 +609,7 @@ export function registerAgentCuaTools(
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       operation: z
-        .enum(["show", "hide", "add", "remove", "setProp", "hotpatch", "hotpatchRestore", "probeClass"])
+        .enum(["show", "hide", "add", "remove", "setProp", "hotpatch", "hotpatchRestore", "hotpatchReapply", "probeClass"])
         .describe("show docks the panel (optional spec), hide removes it, add hot-adds a component, remove deletes one, setProp changes text/visible/enabled, hotpatch replaces one loaded method body with an MCP delegate, hotpatchRestore rolls it back."),
       spec: z
         .object({

@@ -32,7 +32,18 @@ export interface JobToolOptions<TArgs extends { agent: string }> {
   timeoutMs?: (args: TArgs) => number | undefined;
   /** Fail before sending the job; the message is audited and returned. */
   validate?: (args: TArgs) => string | null;
+  /**
+   * Extra attempts on transient transport errors (ECONNRESET/socket).
+   * Only safe for idempotent operations: a lost response may mean the
+   * job DID run on the agent, so retrying a click/Grabar could duplicate
+   * its effect.
+   */
+  retries?: number | ((args: TArgs) => number);
 }
+
+const TRANSIENT_TRANSPORT = /ECONNRESET|EPIPE|ETIMEDOUT|socket hang up|connection reset/i;
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface JobToolDef<TArgs extends { agent: string }> {
   name: string;
@@ -48,7 +59,7 @@ export function registerJobTool<TArgs extends { agent: string }>(
   audit: AuditLog | null,
   def: JobToolDef<TArgs>,
 ): void {
-  const { op, jobType, buildParams, buildResult, buildFailure, timeoutMs, validate } = def.options;
+  const { op, jobType, buildParams, buildResult, buildFailure, timeoutMs, validate, retries } = def.options;
   server.registerTool(
     def.name,
     { title: def.title, description: def.description, inputSchema: def.inputSchema },
@@ -66,13 +77,22 @@ export function registerJobTool<TArgs extends { agent: string }>(
         }
       }
       let outcome: JobOutcome;
-      try {
-        outcome = await hub.request(typed.agent, job, buildParams(typed), timeoutMs?.(typed), {
-          op: opName,
-          params: typed,
-        });
-      } catch (err) {
-        return toolError(err);
+      const maxRetries = typeof retries === "function" ? retries(typed) : (retries ?? 0);
+      for (let attempt = 0; ; attempt++) {
+        try {
+          outcome = await hub.request(typed.agent, job, buildParams(typed), timeoutMs?.(typed), {
+            op: opName,
+            params: typed,
+          });
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (attempt < maxRetries && TRANSIENT_TRANSPORT.test(msg)) {
+            await sleep(250 * (attempt + 1));
+            continue;
+          }
+          return toolError(err);
+        }
       }
       if (!outcome.ok) {
         const payload = buildFailure?.(outcome, typed) ?? { ok: false, error: outcome.error ?? `${job} failed` };

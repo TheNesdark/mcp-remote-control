@@ -346,7 +346,7 @@ public class McpAwtAgent {
 
     private static void dumpJson(List<WinRec> wins) {
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"windows\":[");
+        sb.append("{\"helperVersion\":\"1.0.84\",\"windows\":[");
         boolean firstWin = true;
         for (WinRec wr : wins) {
             if (!firstWin) sb.append(",");
@@ -364,6 +364,9 @@ public class McpAwtAgent {
               .append(",\"x\":").append(loc.x).append(",\"y\":").append(loc.y)
               .append(",\"width\":").append(w.getWidth())
               .append(",\"height\":").append(w.getHeight())
+              .append(",\"dialog\":").append(w instanceof java.awt.Dialog)
+              .append(",\"modal\":").append(w instanceof java.awt.Dialog
+                  && ((java.awt.Dialog) w).isModal())
               .append("}");
         }
         sb.append("],\"nodes\":[");
@@ -949,6 +952,68 @@ public class McpAwtAgent {
     // patchRestore puts it back. spec = class|method|desc|delegateClass|
     // delegateMethod where the delegate is static void m(Object, Object[]).
 
+    // Replaces the bodies of the methods listed in patchByKey
+    // ("class#method#desc" -> [delegateInternalName, delegateMethod]) with
+    // a straight-line delegation to a static helper. Public for tests.
+    // No COMPUTE_* flags: original StackMap frames/maxs of untouched
+    // methods are preserved verbatim. (COMPUTE_MAXS combined with emitting
+    // into the underlying writer during visitCode produced max_stack=0 ->
+    // VerifyError; the replacement body needs stack=2, set in visitMaxs.)
+    public static byte[] transformMethodBody(byte[] buf, final String className,
+            final Map<String, String[]> patchByKey) {
+        ClassReader cr = new ClassReader(buf);
+        ClassWriter cw = new ClassWriter(cr, 0);
+        ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
+            @Override
+            public MethodVisitor visitMethod(int acc, String name, String desc,
+                    String sig, String[] exc) {
+                MethodVisitor mv = super.visitMethod(acc, name, desc, sig, exc);
+                final String[] deleg = patchByKey.get(className + "#" + name + "#" + desc);
+                if (deleg == null) return mv;
+                final String delegateInternal = deleg[0];
+                final String delegateMethod = deleg[1];
+                int argSlots = 0;
+                for (Type t : Type.getArgumentTypes(desc)) argSlots += t.getSize();
+                final int neededLocals =
+                    ((acc & Opcodes.ACC_STATIC) == 0 ? 1 : 0) + argSlots;
+                return new MethodVisitor(Opcodes.ASM9, mv) {
+                    @Override
+                    public void visitCode() {
+                        super.visitCode();
+                        mv.visitVarInsn(Opcodes.ALOAD, 0);
+                        mv.visitInsn(Opcodes.ACONST_NULL);
+                        mv.visitMethodInsn(Opcodes.INVOKESTATIC, delegateInternal,
+                            delegateMethod, "(Ljava/lang/Object;[Ljava/lang/Object;)V", false);
+                        mv.visitInsn(Opcodes.RETURN);
+                    }
+                    @Override public void visitFrame(int t, int nl, Object[] l, int nt, Object[] s) { }
+                    @Override public void visitInsn(int op) { }
+                    @Override public void visitIntInsn(int op, int v) { }
+                    @Override public void visitVarInsn(int op, int v) { }
+                    @Override public void visitTypeInsn(int op, String t) { }
+                    @Override public void visitFieldInsn(int op, String o, String n, String d) { }
+                    @Override public void visitMethodInsn(int op, String o, String n, String d, boolean i) { }
+                    @Override public void visitInvokeDynamicInsn(String n, String d, org.objectweb.asm.Handle h, Object... a) { }
+                    @Override public void visitJumpInsn(int op, org.objectweb.asm.Label l) { }
+                    @Override public void visitLabel(org.objectweb.asm.Label l) { }
+                    @Override public void visitLdcInsn(Object v) { }
+                    @Override public void visitIincInsn(int v, int i) { }
+                    @Override public void visitTableSwitchInsn(int min, int max, org.objectweb.asm.Label d, org.objectweb.asm.Label... l) { }
+                    @Override public void visitLookupSwitchInsn(org.objectweb.asm.Label d, int[] k, org.objectweb.asm.Label[] l) { }
+                    @Override public void visitMultiANewArrayInsn(String d, int n) { }
+                    @Override public void visitTryCatchBlock(org.objectweb.asm.Label s, org.objectweb.asm.Label e, org.objectweb.asm.Label h, String t) { }
+                    @Override public void visitLocalVariable(String n, String d, String s, org.objectweb.asm.Label a, org.objectweb.asm.Label b, int i) { }
+                    @Override public void visitLineNumber(int ln, org.objectweb.asm.Label s) { }
+                    @Override public void visitMaxs(int a, int b) {
+                        super.visitMaxs(2, Math.max(b, neededLocals));
+                    }
+                };
+            }
+        };
+        cr.accept(cv, 0);
+        return cw.toByteArray();
+    }
+
     private static void doPatchDelegate(String spec, String backupBase) {
         if (INSTRUMENTATION == null) {
             fail("instrumentation not available (agent loaded without JVMTI capabilities)");
@@ -1003,64 +1068,7 @@ public class McpAwtAgent {
                     Files.write(classBackup.toPath(), buf);
                 } catch (Throwable ignored) {
                 }
-                ClassReader cr = new ClassReader(buf);
-                // No COMPUTE_* flags: original StackMap frames/maxs of
-                // untouched methods are preserved verbatim. (COMPUTE_MAXS
-                // combined with emitting into the underlying writer during
-                // visitCode produced max_stack=0 -> VerifyError; the
-                // replacement body is straight-line code with fixed
-                // stack=2, set explicitly in visitMaxs below.)
-                ClassWriter cw = new ClassWriter(cr, 0);
-                ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
-                    @Override
-                    public MethodVisitor visitMethod(int acc, String name, String desc,
-                            String sig, String[] exc) {
-                        MethodVisitor mv = super.visitMethod(acc, name, desc, sig, exc);
-                        final String[] deleg =
-                            patchByKey.get(c.getName() + "#" + name + "#" + desc);
-                        if (deleg == null) return mv;
-                        final String delegateInternal = deleg[0];
-                        final String delegateMethod = deleg[1];
-                        int argSlots = 0;
-                        for (Type t : Type.getArgumentTypes(desc)) argSlots += t.getSize();
-                        final int neededLocals =
-                            ((acc & Opcodes.ACC_STATIC) == 0 ? 1 : 0) + argSlots;
-                        return new MethodVisitor(Opcodes.ASM9, mv) {
-                            @Override
-                            public void visitCode() {
-                                super.visitCode();
-                                mv.visitVarInsn(Opcodes.ALOAD, 0);
-                                mv.visitInsn(Opcodes.ACONST_NULL);
-                                mv.visitMethodInsn(Opcodes.INVOKESTATIC, delegateInternal,
-                                    delegateMethod, "(Ljava/lang/Object;[Ljava/lang/Object;)V", false);
-                                mv.visitInsn(Opcodes.RETURN);
-                            }
-                            @Override public void visitFrame(int t, int nl, Object[] l, int nt, Object[] s) { }
-                            @Override public void visitInsn(int op) { }
-                            @Override public void visitIntInsn(int op, int v) { }
-                            @Override public void visitVarInsn(int op, int v) { }
-                            @Override public void visitTypeInsn(int op, String t) { }
-                            @Override public void visitFieldInsn(int op, String o, String n, String d) { }
-                            @Override public void visitMethodInsn(int op, String o, String n, String d, boolean i) { }
-                            @Override public void visitInvokeDynamicInsn(String n, String d, org.objectweb.asm.Handle h, Object... a) { }
-                            @Override public void visitJumpInsn(int op, org.objectweb.asm.Label l) { }
-                            @Override public void visitLabel(org.objectweb.asm.Label l) { }
-                            @Override public void visitLdcInsn(Object v) { }
-                            @Override public void visitIincInsn(int v, int i) { }
-                            @Override public void visitTableSwitchInsn(int min, int max, org.objectweb.asm.Label d, org.objectweb.asm.Label... l) { }
-                            @Override public void visitLookupSwitchInsn(org.objectweb.asm.Label d, int[] k, org.objectweb.asm.Label[] l) { }
-                            @Override public void visitMultiANewArrayInsn(String d, int n) { }
-                            @Override public void visitTryCatchBlock(org.objectweb.asm.Label s, org.objectweb.asm.Label e, org.objectweb.asm.Label h, String t) { }
-                            @Override public void visitLocalVariable(String n, String d, String s, org.objectweb.asm.Label a, org.objectweb.asm.Label b, int i) { }
-                            @Override public void visitLineNumber(int ln, org.objectweb.asm.Label s) { }
-                            @Override public void visitMaxs(int a, int b) {
-                                super.visitMaxs(2, Math.max(b, neededLocals));
-                            }
-                        };
-                    }
-                };
-                cr.accept(cv, 0);
-                byte[] patched = cw.toByteArray();
+                byte[] patched = transformMethodBody(buf, c.getName(), patchByKey);
                 try {
                     DefiningLoader child = new DefiningLoader(c.getClassLoader());
                     child.def(className, patched);
@@ -1303,8 +1311,28 @@ public class McpAwtAgent {
             } catch (Throwable ignored) {
             }
             if (empacado == 1) {
-                String idLlamada = loadedLlamadaId(self, txtNo);
-                String sql = readSqlTemplate("llamadas-update.sqltpl");
+                java.util.Map<String, String> gen = readGenericSpec();
+                int idCol = 6;
+                String sql = null;
+                if (gen != null) {
+                    try {
+                        if (gen.get("idModeloCol") != null) {
+                            idCol = Integer.parseInt(gen.get("idModeloCol").trim());
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    if (gen.get("sqlFile") != null) {
+                        sql = readSqlTemplate(gen.get("sqlFile").trim());
+                    }
+                    if (sql == null && gen.get("sql") != null) {
+                        sql = gen.get("sql").trim();
+                    }
+                }
+                String idLlamada = loadedLlamadaId(self, txtNo, idCol);
+                boolean fromGeneric = sql != null;
+                if (sql == null) {
+                    sql = readSqlTemplate("llamadas-update.sqltpl");
+                }
                 if (sql != null) {
                     sql = sql.replace("{idServicio}", idServicio)
                         .replace("{numero}", escSql(numero))
@@ -1312,7 +1340,8 @@ public class McpAwtAgent {
                         .replace("{detalle}", escSql(detalle))
                         .replace("{idLlamada}", idLlamada)
                         .replace("{idPersona}", idPersona);
-                    dlog.append("usando plantilla llamadas-update.sqltpl\n");
+                    dlog.append(fromGeneric ? "usando spec generica (generic-spec.properties)\n"
+                        : "usando plantilla llamadas-update.sqltpl\n");
                 } else {
                     sql = "UPDATE g_llamadas SET Id_TipoServicio='" + idServicio
                         + "', Numero='" + escSql(numero)
@@ -1451,6 +1480,7 @@ public class McpAwtAgent {
                 "mrc-hotpatch-backups"), name);
             if (!f.isFile()) return null;
             String s = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim();
+            if (s.startsWith("\uFEFF")) s = s.substring(1).trim();
             return s.length() == 0 ? null : s;
         } catch (Throwable t) {
             return null;
@@ -1546,11 +1576,38 @@ public class McpAwtAgent {
         throw new NoSuchFieldException(name);
     }
 
+    // Generic hot-editable spec for the delegates (key=value lines):
+    // %TEMP%\mrc-hotpatch-backups\generic-spec.properties with optional
+    // sqlFile=, sql=, idModeloCol=. Changing it needs no agent redeploy.
+    private static java.util.Map<String, String> readGenericSpec() {
+        try {
+            File f = new File(new File(System.getProperty("java.io.tmpdir"),
+                "mrc-hotpatch-backups"), "generic-spec.properties");
+            if (!f.isFile()) return null;
+            String content = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            if (content.startsWith("\uFEFF")) content = content.substring(1);
+            java.util.Map<String, String> m = new java.util.HashMap<String, String>();
+            for (String line : content.split("\\r?\\n")) {
+                String t = line.trim();
+                if (t.length() == 0 || t.startsWith("#")) continue;
+                int eq = t.indexOf('=');
+                if (eq > 0) m.put(t.substring(0, eq).trim(), t.substring(eq + 1).trim());
+            }
+            return m.isEmpty() ? null : m;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
     private static String loadedLlamadaId(Object self, Object txtNo) throws Exception {
+        return loadedLlamadaId(self, txtNo, 6);
+    }
+
+    private static String loadedLlamadaId(Object self, Object txtNo, int col) throws Exception {
         try {
             Object modelo = gf(self, "modelo");
             int fila = ((Number) gf(self, "fila")).intValue();
-            Object v = ((javax.swing.table.DefaultTableModel) modelo).getValueAt(fila, 6);
+            Object v = ((javax.swing.table.DefaultTableModel) modelo).getValueAt(fila, col);
             if (v != null) {
                 String s = String.valueOf(v).trim();
                 if (s.matches("\\d+")) return s;

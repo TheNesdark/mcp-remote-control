@@ -246,12 +246,14 @@ public static class JavaAwt
 
     /// <summary>Finds AWT components by name/class/control type in one window.</summary>
     public static List<AwtNode> Find(
-        IntPtr hwnd, int pid, string? name, string? className, string? controlType, int max)
+        IntPtr hwnd, int pid, string? name, string? className, string? controlType, int max,
+        int? nearX = null, int? nearY = null)
     {
         var hits = new List<AwtNode>();
         foreach (var node in ReadTree(hwnd, pid, out _))
         {
-            if (hits.Count >= max) break;
+            if (nearX is null && hits.Count >= max) break;
+            if (nearX is not null && hits.Count >= 500) break;
             if (name is not null && !Fold(node.DisplayName).Contains(Fold(name)) &&
                 !Fold(node.AccName).Contains(Fold(name)) && !Fold(node.Name).Contains(Fold(name)))
                 continue;
@@ -265,7 +267,53 @@ public static class JavaAwt
                 continue;
             hits.Add(node);
         }
+        if (nearX is not null && nearY is not null)
+        {
+            hits = hits
+                .OrderBy(n =>
+                {
+                    long dx = (n.X + n.Width / 2) - nearX.Value;
+                    long dy = (n.Y + n.Height / 2) - nearY.Value;
+                    return dx * dx + dy * dy;
+                })
+                .Take(max)
+                .ToList();
+        }
         return hits;
+    }
+
+    /// <summary>
+    /// Helper handshake + modal windows of a JVM (one dump attach):
+    /// version reported by the loaded helper class and titles of modal
+    /// dialogs, which block further attaches until dismissed.
+    /// </summary>
+    public static (string? Version, List<string> ModalWindows) HelperInfo(int pid)
+    {
+        var modals = new List<string>();
+        if (pid <= 0) return (null, modals);
+        var json = RunHelper(pid, "dump", null, null, out _);
+        if (json is null) return (null, modals);
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var version = root.TryGetProperty("helperVersion", out var hv) ? hv.GetString() : null;
+            if (root.TryGetProperty("windows", out var wins))
+            {
+                foreach (var w in wins.EnumerateArray())
+                {
+                    var modal = w.TryGetProperty("modal", out var m) && m.ValueKind == JsonValueKind.True;
+                    if (!modal) continue;
+                    var title = w.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "";
+                    modals.Add(title);
+                }
+            }
+            return (version, modals);
+        }
+        catch (Exception)
+        {
+            return (null, modals);
+        }
     }
 
     /// <summary>
@@ -377,6 +425,7 @@ public static class JavaAwt
             }
             catch (Exception) { }
         }
+        if (ok) RecordPatch(spec, backup);
         return (ok, err, backup);
     }
 
@@ -391,7 +440,96 @@ public static class JavaAwt
     public static (bool Ok, string? Error) PatchRestore(int pid, string backupRoot)
     {
         var json = RunHelper(pid, "patchRestore", backupRoot, null, out var error);
-        return ParseOk(json, error, "patchRestore");
+        var (ok, err) = ParseOk(json, error, "patchRestore");
+        if (ok) UnrecordPatches(backupRoot);
+        return (ok, err);
+    }
+
+    // ---- patch registry (persisted so patches can be reapplied after
+    // the target app restarts, without remembering specs by hand)--------
+
+    private sealed class PatchRecord
+    {
+        public string Spec { get; set; } = "";
+        public string Backup { get; set; } = "";
+    }
+
+    private static string PatchRegistryPath() =>
+        Path.Combine(Settings.LocalDir(), "hotpatches.json");
+
+    private static List<PatchRecord> LoadPatchRegistry()
+    {
+        try
+        {
+            var file = PatchRegistryPath();
+            if (!File.Exists(file)) return new List<PatchRecord>();
+            return JsonSerializer.Deserialize<List<PatchRecord>>(File.ReadAllText(file))
+                   ?? new List<PatchRecord>();
+        }
+        catch (Exception)
+        {
+            return new List<PatchRecord>();
+        }
+    }
+
+    private static void SavePatchRegistry(List<PatchRecord> records)
+    {
+        try
+        {
+            var file = PatchRegistryPath();
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            var tmp = file + ".tmp";
+            File.WriteAllText(tmp, JsonSerializer.Serialize(records));
+            File.Move(tmp, file, true);
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("awt: saving patch registry failed", new { error = ex.Message });
+        }
+    }
+
+    private static void RecordPatch(string spec, string? backup)
+    {
+        lock (Gate)
+        {
+            var records = LoadPatchRegistry();
+            records.RemoveAll(r => r.Spec == spec);
+            records.Add(new PatchRecord { Spec = spec, Backup = backup ?? "" });
+            SavePatchRegistry(records);
+        }
+    }
+
+    private static void UnrecordPatches(string backupRoot)
+    {
+        lock (Gate)
+        {
+            var root = backupRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var records = LoadPatchRegistry();
+            var before = records.Count;
+            records.RemoveAll(r => r.Backup.StartsWith(root, StringComparison.OrdinalIgnoreCase));
+            if (records.Count != before) SavePatchRegistry(records);
+        }
+    }
+
+    /// <summary>Reapplies every recorded patch to the JVM of pid.</summary>
+    public static (int Applied, int Failed, string? Error) PatchReapply(int pid)
+    {
+        List<PatchRecord> records;
+        lock (Gate) records = LoadPatchRegistry();
+        if (records.Count == 0) return (0, 0, "no recorded hotpatches");
+        var applied = 0;
+        var failed = 0;
+        string? lastError = null;
+        foreach (var rec in records)
+        {
+            var backupBase = Path.GetDirectoryName(Path.GetDirectoryName(
+                Path.GetDirectoryName(rec.Backup) ?? "") ?? "") ?? Path.GetTempPath();
+            // rec.Backup is ...\<base>\<ts>\<Class path>.class; three
+            // levels up is the backupBase arg used originally.
+            var (ok, err, _) = PatchDelegate(pid, rec.Spec, backupBase);
+            if (ok) applied++; else { failed++; lastError = err; }
+        }
+        return (applied, failed, failed > 0 ? lastError : null);
     }
 
     private static string EncodePanelLine(PanelComponentSpec c) =>

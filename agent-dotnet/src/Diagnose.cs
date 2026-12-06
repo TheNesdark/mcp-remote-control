@@ -80,6 +80,24 @@ public static class Diagnose
         }
         report["java"] = java;
 
+        // Duplicate Java instances (two Genomas at once confuse every
+        // later step) and the AWT helper actually loaded in the first JVM
+        // (its self-reported version + any modal dialog blocking attaches).
+        var javaPids = windows.Where(x => (bool)x["java"]!)
+            .Select(x => (int)x["pid"]!).Distinct().ToList();
+        report["javaPids"] = javaPids;
+        report["javaMultipleInstances"] = javaPids.Count > 1;
+        if (javaPids.Count > 0)
+        {
+            var (helperVersion, modalWindows) = JavaAwt.HelperInfo(javaPids[0]);
+            report["javaHelper"] = new Dictionary<string, object?>
+            {
+                ["version"] = helperVersion ?? "",
+                ["pid"] = javaPids[0],
+                ["modalWindows"] = modalWindows,
+            };
+        }
+
         // The last lines of the log: the last error is usually the answer.
         report["logTail"] = LogTail();
 

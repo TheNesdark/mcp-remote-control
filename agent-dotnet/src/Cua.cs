@@ -652,6 +652,15 @@ public static class Cua
             }
         }
 
+        var filter = Fs.ReadString(p, "filter");
+        if (!string.IsNullOrEmpty(filter))
+        {
+            lines = lines
+                .Where(l => l.Contains(filter, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            count = lines.Count;
+        }
+
         var meta = new Dictionary<string, object?>
         {
             ["ok"] = true,
@@ -667,6 +676,7 @@ public static class Cua
             ["awt_count"] = awt.Count,
         };
 
+        if (!string.IsNullOrEmpty(filter)) meta["filter"] = filter;
         if (uiaError is not null) meta["uia_error"] = uiaError;
         if (awtError is not null) meta["awt_error"] = awtError;
 
@@ -818,8 +828,10 @@ public static class Cua
         var automationId = Fs.ReadString(p, "automation_id");
         var className = Fs.ReadString(p, "class_name");
         var controlType = Fs.ReadString(p, "control_type");
-        if (name is null && automationId is null && className is null && controlType is null)
-            throw new InvalidOperationException("find_element needs at least one of name, automation_id, class_name, control_type");
+        var nearX = Fs.ReadInt(p, "near_x");
+        var nearY = Fs.ReadInt(p, "near_y");
+        if (name is null && automationId is null && className is null && controlType is null && nearX is null)
+            throw new InvalidOperationException("find_element needs at least one of name, automation_id, class_name, control_type, near_x");
 
         var root = Fs.ReadBool(p, "whole_desktop") ? Automation.GetDesktop() : ResolveWindow(p);
         var matches = FindAll(root, name, automationId, className, controlType, Fs.ReadInt(p, "max_results") ?? 20);
@@ -837,7 +849,8 @@ public static class Cua
                 // context reports no children, so the bridge would miss them.
                 var awtMatches = JavaAwt.Find(
                     jabRoot, root.Properties.ProcessId.ValueOrDefault,
-                    name, className, controlType, Fs.ReadInt(p, "max_results") ?? 20);
+                    name, className, controlType, Fs.ReadInt(p, "max_results") ?? 20,
+                    nearX, nearY);
                 if (awtMatches.Count > 0)
                 {
                     var awtNth = Fs.ReadInt(p, "nth") ?? 0;
@@ -916,6 +929,19 @@ public static class Cua
                 }
             }
             throw new InvalidOperationException("no element matched the given criteria");
+        }
+
+        if (nearX is not null && nearY is not null)
+        {
+            matches = matches
+                .OrderBy(m =>
+                {
+                    var r = Rect(m);
+                    long dx = (long)(r.X + r.Width / 2) - nearX.Value;
+                    long dy = (long)(r.Y + r.Height / 2) - nearY.Value;
+                    return dx * dx + dy * dy;
+                })
+                .ToList();
         }
 
         var nth = Fs.ReadInt(p, "nth") ?? 0;
@@ -1544,8 +1570,19 @@ public static class Cua
                     ["backup"] = backupPath,
                 };
             }
+            case "hotpatchreapply":
+            {
+                var (applied, failed, err) = JavaAwt.PatchReapply(pid);
+                if (applied == 0 && failed == 0)
+                    throw new InvalidOperationException(err ?? "no recorded hotpatches to reapply");
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = failed == 0, ["via"] = "awt", ["operation"] = "hotpatchReapply",
+                    ["applied"] = applied, ["failed"] = failed, ["error"] = err ?? "",
+                };
+            }
             default:
-                throw new InvalidOperationException("panel requires operation show|hide|add|remove|setProp|hotpatch|hotpatchRestore");
+                throw new InvalidOperationException("panel requires operation show|hide|add|remove|setProp|hotpatch|hotpatchRestore|hotpatchReapply");
         }
     }
 

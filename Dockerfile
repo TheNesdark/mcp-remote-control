@@ -49,6 +49,7 @@ COPY --from=java-builder /out/mcp-awt-helper.jar ./agent-dotnet/java-helper/buil
 RUN dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
       -p:EnableWindowsTargeting=true \
       -p:IncludeNativeLibrariesForSelfExtract=true \
+      -p:RequireJavaHelper=true \
       -o /out -v q --nologo
 
 # ---------------------------------------------------------------------------
