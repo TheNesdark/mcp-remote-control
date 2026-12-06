@@ -1034,6 +1034,25 @@ public class McpAwtAgent {
                 cr.accept(cv, 0);
                 byte[] patched = cw.toByteArray();
                 try {
+                    ClassLoader child = new ClassLoader(target.getClassLoader()) {
+                        Class<?> def(byte[] b) { return defineClass(className, b, 0, b.length); }
+                    };
+                    child.def(patched);
+                    Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt"),
+                        ("childDefine=OK cn=" + cn + "\n").getBytes(StandardCharsets.UTF_8),
+                        java.nio.file.StandardOpenOption.CREATE,
+                        java.nio.file.StandardOpenOption.APPEND);
+                } catch (Throwable t) {
+                    try {
+                        Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt"),
+                            ("childDefine=FAIL cn=" + cn + " err=" + causeChain(t) + "\n")
+                                .getBytes(StandardCharsets.UTF_8),
+                            java.nio.file.StandardOpenOption.CREATE,
+                            java.nio.file.StandardOpenOption.APPEND);
+                    } catch (Throwable ignored2) {
+                    }
+                }
+                try {
                     File patchedFile = new File(backupFile.getParentFile().getParentFile(),
                         "patched" + File.separator
                             + className.replace('.', File.separatorChar) + ".class");
