@@ -826,6 +826,7 @@ public class McpAwtAgent {
         Component c = rec.comp;
         int targetW = -1;
         int targetH = -1;
+        boolean directBounds = false;
         if ("text".equals(key)) {
             if (c instanceof AbstractButton) ((AbstractButton) c).setText(value);
             else if (c instanceof JLabel) ((JLabel) c).setText(value);
@@ -858,27 +859,31 @@ public class McpAwtAgent {
             c.setSize(w, h);
             targetW = w;
             targetH = h;
+            directBounds = true;
         } else if ("x".equals(key) || "y".equals(key)) {
             int pos = parseInt(value.trim(), -1);
             if (pos < 0) { fail("bad position value: " + value); return; }
             if ("x".equals(key)) c.setBounds(pos, c.getY(), c.getWidth(), c.getHeight());
             else c.setBounds(c.getX(), pos, c.getWidth(), c.getHeight());
+            directBounds = true;
         } else if ("dx".equals(key) || "dy".equals(key)) {
             int delta = parseInt(value.trim(), 0);
             if ("dx".equals(key)) c.setBounds(c.getX() + delta, c.getY(), c.getWidth(), c.getHeight());
             else c.setBounds(c.getX(), c.getY() + delta, c.getWidth(), c.getHeight());
+            directBounds = true;
         } else {
             fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size, x, y, dx, dy)");
             return;
         }
         Container parent = c.getParent();
-        if (targetW > 0) {
-            // Size changes apply bounds directly WITHOUT revalidating:
-            // Genoma's fixed-cell layouts restore the old size on every
-            // validate pass, so the resize is pinned as-is (temporary,
-            // until the app lays out again) — min/pref/max are set above
-            // so a later layout pass that honors them keeps it too.
-            c.setBounds(c.getX(), c.getY(), targetW, targetH);
+        if (directBounds) {
+            // Size/position changes apply bounds directly WITHOUT
+            // revalidating: Genoma's fixed-cell layouts restore the old
+            // geometry on every validate pass, so the change is pinned
+            // as-is (temporary, until the app lays out again) — min/pref/
+            // max are set above so a later layout pass that honors them
+            // keeps it too.
+            if (targetW > 0) c.setBounds(c.getX(), c.getY(), targetW, targetH);
             if (parent != null) parent.repaint();
         } else if (parent != null) {
             parent.revalidate();
