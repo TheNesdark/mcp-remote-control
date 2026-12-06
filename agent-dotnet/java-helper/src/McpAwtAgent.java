@@ -1038,13 +1038,13 @@ public class McpAwtAgent {
                         Class<?> def(byte[] b) { return defineClass(className, b, 0, b.length); }
                     };
                     child.def(patched);
-                    Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt"),
+                    Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
                         ("childDefine=OK cn=" + cn + "\n").getBytes(StandardCharsets.UTF_8),
                         java.nio.file.StandardOpenOption.CREATE,
                         java.nio.file.StandardOpenOption.APPEND);
                 } catch (Throwable t) {
                     try {
-                        Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt"),
+                        Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
                             ("childDefine=FAIL cn=" + cn + " err=" + causeChain(t) + "\n")
                                 .getBytes(StandardCharsets.UTF_8),
                             java.nio.file.StandardOpenOption.CREATE,
