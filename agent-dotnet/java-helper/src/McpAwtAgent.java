@@ -988,17 +988,23 @@ public class McpAwtAgent {
                 } catch (Throwable ignored) {
                 }
                 ClassReader cr = new ClassReader(buf);
-                // COMPUTE_MAXS only: original StackMap frames of untouched
-                // methods are preserved (recomputing all frames can fail
-                // verification on large legacy classes); the replacement
-                // body is straight-line code and needs no frames.
-                ClassWriter cw = new ClassWriter(cr, ClassWriter.COMPUTE_MAXS);
+                // No COMPUTE_* flags: original StackMap frames/maxs of
+                // untouched methods are preserved verbatim. (COMPUTE_MAXS
+                // combined with emitting into the underlying writer during
+                // visitCode produced max_stack=0 -> VerifyError; the
+                // replacement body is straight-line code with fixed
+                // stack=2, set explicitly in visitMaxs below.)
+                ClassWriter cw = new ClassWriter(cr, 0);
                 ClassVisitor cv = new ClassVisitor(Opcodes.ASM9, cw) {
                     @Override
                     public MethodVisitor visitMethod(int acc, String name, String desc,
                             String sig, String[] exc) {
                         MethodVisitor mv = super.visitMethod(acc, name, desc, sig, exc);
                         if (!methodName.equals(name) || !methodDesc.equals(desc)) return mv;
+                        int argSlots = 0;
+                        for (Type t : Type.getArgumentTypes(desc)) argSlots += t.getSize();
+                        final int neededLocals =
+                            ((acc & Opcodes.ACC_STATIC) == 0 ? 1 : 0) + argSlots;
                         return new MethodVisitor(Opcodes.ASM9, mv) {
                             @Override
                             public void visitCode() {
@@ -1027,7 +1033,9 @@ public class McpAwtAgent {
                             @Override public void visitTryCatchBlock(org.objectweb.asm.Label s, org.objectweb.asm.Label e, org.objectweb.asm.Label h, String t) { }
                             @Override public void visitLocalVariable(String n, String d, String s, org.objectweb.asm.Label a, org.objectweb.asm.Label b, int i) { }
                             @Override public void visitLineNumber(int ln, org.objectweb.asm.Label s) { }
-                            @Override public void visitMaxs(int a, int b) { }
+                            @Override public void visitMaxs(int a, int b) {
+                                super.visitMaxs(2, Math.max(b, neededLocals));
+                            }
                         };
                     }
                 };
