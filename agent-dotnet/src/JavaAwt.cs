@@ -334,13 +334,26 @@ public static class JavaAwt
         return ParseOk(json, error, "removeComp");
     }
 
-    /// <summary>Sets text / visible / enabled on a live component.</summary>
-    public static (bool Ok, string? Error) SetProp(IntPtr hwnd, int pid, AwtNode node, string key, string value)
+    /// <summary>Sets text / visible / enabled / size / position on a live component.</summary>
+    public static (bool Ok, string? Error, int ActualW, int ActualH) SetProp(IntPtr hwnd, int pid, AwtNode node, string key, string value)
     {
         var arg2 = key + "=" + Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
         var json = RunHelper(pid, "setProp", $"{node.WindowOrdinal}:{node.Index}", arg2, out var error);
         InvalidateCache(pid);
-        return ParseOk(json, error, "setProp");
+        var (ok, err) = ParseOk(json, error, "setProp");
+        var aw = -1;
+        var ah = -1;
+        if (ok && json is not null)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("width", out var wv)) aw = wv.GetInt32();
+                if (doc.RootElement.TryGetProperty("height", out var hv)) ah = hv.GetInt32();
+            }
+            catch (Exception) { }
+        }
+        return (ok, err, aw, ah);
     }
 
     private static string EncodePanelLine(PanelComponentSpec c) =>

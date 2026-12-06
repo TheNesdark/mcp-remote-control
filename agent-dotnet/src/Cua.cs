@@ -1484,12 +1484,16 @@ public static class Cua
                 var idx = Fs.ReadInt(p, "awt_index")
                     ?? throw new InvalidOperationException("panel setProp requires awt_index");
                 var key = Fs.ReadString(p, "property")
-                    ?? throw new InvalidOperationException("panel setProp requires property (text|visible|enabled)");
+                    ?? throw new InvalidOperationException("panel setProp requires property (text|visible|enabled|width|height|size|x|y)");
                 var value = Fs.ReadString(p, "value") ?? "";
                 var node = NodeAt(idx, "awt_index");
-                var (okP, errP) = JavaAwt.SetProp(hwnd, pid, node, key, value);
+                var (okP, errP, actualW, actualH) = JavaAwt.SetProp(hwnd, pid, node, key, value);
                 if (!okP) throw new InvalidOperationException(errP ?? "setProp failed");
-                return new Dictionary<string, object?> { ["ok"] = true, ["via"] = "awt", ["operation"] = "setProp" };
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true, ["via"] = "awt", ["operation"] = "setProp",
+                    ["width"] = actualW, ["height"] = actualH,
+                };
             }
             default:
                 throw new InvalidOperationException("panel requires operation show|hide|add|remove|setProp");

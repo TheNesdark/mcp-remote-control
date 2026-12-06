@@ -858,27 +858,33 @@ public class McpAwtAgent {
             c.setSize(w, h);
             targetW = w;
             targetH = h;
+        } else if ("x".equals(key) || "y".equals(key)) {
+            int pos = parseInt(value.trim(), -1);
+            if (pos < 0) { fail("bad position value: " + value); return; }
+            if ("x".equals(key)) c.setBounds(pos, c.getY(), c.getWidth(), c.getHeight());
+            else c.setBounds(c.getX(), pos, c.getWidth(), c.getHeight());
         } else {
-            fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size)");
+            fail("unknown property: " + key + " (supported: text, visible, enabled, width, height, size, x, y)");
             return;
         }
         Container parent = c.getParent();
-        if (parent != null) {
+        if (targetW > 0) {
+            // Size changes apply bounds directly WITHOUT revalidating:
+            // Genoma's fixed-cell layouts restore the old size on every
+            // validate pass, so the resize is pinned as-is (temporary,
+            // until the app lays out again) — min/pref/max are set above
+            // so a later layout pass that honors them keeps it too.
+            c.setBounds(c.getX(), c.getY(), targetW, targetH);
+            if (parent != null) parent.repaint();
+        } else if (parent != null) {
             parent.revalidate();
             parent.doLayout();
             Container grandParent = parent.getParent();
             if (grandParent != null) grandParent.doLayout();
             parent.repaint();
-            // Layouts with fixed cells (MigLayout/grid) restore the old
-            // bounds on revalidate even with min/pref set: re-apply the
-            // requested size at the post-layout position so the resize
-            // is actually visible until the next full layout pass.
-            if (targetW > 0 && (c.getWidth() != targetW || c.getHeight() != targetH)) {
-                c.setBounds(c.getX(), c.getY(), targetW, targetH);
-                c.repaint();
-            }
         }
-        out.println("{\"ok\":true,\"action\":\"setProp\",\"windows\":[],\"nodes\":[]}");
+        out.println("{\"ok\":true,\"action\":\"setProp\",\"width\":" + c.getWidth()
+            + ",\"height\":" + c.getHeight() + ",\"windows\":[],\"nodes\":[]}");
     }
 
     private static String[] parseLine(String line) {
