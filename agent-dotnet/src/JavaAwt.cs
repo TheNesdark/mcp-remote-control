@@ -380,6 +380,13 @@ public static class JavaAwt
         return (ok, err, backup);
     }
 
+    /// <summary>Diagnostic: class visibility from another class's loader.</summary>
+    public static string? ProbeClass(int pid, string classToProbe, string anchorClass)
+    {
+        var json = RunHelper(pid, "probeClass", classToProbe, anchorClass, out _);
+        return json;
+    }
+
     /// <summary>Restores classes backed up by PatchDelegate.</summary>
     public static (bool Ok, string? Error) PatchRestore(int pid, string backupRoot)
     {

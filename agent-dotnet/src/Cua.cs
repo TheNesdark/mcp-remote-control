@@ -1518,6 +1518,16 @@ public static class Cua
                     ["backup"] = backup ?? "",
                 };
             }
+            case "probeclass":
+            {
+                var probeClass = Fs.ReadString(p, "class_name") ?? "McpAwtAgent";
+                var anchor = Fs.ReadString(p, "delegate_class") ?? "";
+                var json = JavaAwt.ProbeClass(pid, probeClass, anchor);
+                return new Dictionary<string, object?>
+                {
+                    ["ok"] = true, ["via"] = "awt", ["operation"] = "probeClass", ["raw"] = json ?? "",
+                };
+            }
             case "hotpatchrestore":
             {
                 var backupPath = Fs.ReadString(p, "path")

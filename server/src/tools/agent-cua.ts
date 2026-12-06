@@ -591,7 +591,7 @@ export function registerAgentCuaTools(
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       operation: z
-        .enum(["show", "hide", "add", "remove", "setProp", "hotpatch", "hotpatchRestore"])
+        .enum(["show", "hide", "add", "remove", "setProp", "hotpatch", "hotpatchRestore", "probeClass"])
         .describe("show docks the panel (optional spec), hide removes it, add hot-adds a component, remove deletes one, setProp changes text/visible/enabled, hotpatch replaces one loaded method body with an MCP delegate, hotpatchRestore rolls it back."),
       spec: z
         .object({

@@ -106,7 +106,8 @@ public class McpAwtAgent {
             Runnable job = new Runnable() {
                 public void run() { execute(mode, arg1, arg2); }
             };
-            boolean direct = "patchDelegate".equals(mode) || "patchRestore".equals(mode);
+            boolean direct = "patchDelegate".equals(mode) || "patchRestore".equals(mode)
+                || "probeClass".equals(mode);
             if (direct || SwingUtilities.isEventDispatchThread()) {
                 job.run();
             } else {
@@ -156,6 +157,8 @@ public class McpAwtAgent {
             doSetProp(wins, arg1, arg2);
         } else if ("patchDelegate".equals(mode)) {
             doPatchDelegate(arg1, arg2);
+        } else if ("probeClass".equals(mode)) {
+            doProbeClass(arg1, arg2);
         } else if ("patchRestore".equals(mode)) {
             doPatchRestore(arg1);
         } else {
@@ -1045,6 +1048,17 @@ public class McpAwtAgent {
         try {
             INSTRUMENTATION.retransformClasses(target);
         } catch (Throwable t) {
+            try {
+                backupRoot.mkdirs();
+                String diag = "delegate=" + delegateClass + " via target loader: "
+                    + probeVia(p[3], target) + "\nerror=" + causeChain(t) + "\n";
+                if (t.getCause() != null && t.getCause().getMessage() != null) {
+                    diag += "causeMsg=" + t.getCause().getMessage() + "\n";
+                }
+                Files.write(new File(backupRoot, "diag.txt").toPath(),
+                    diag.getBytes(StandardCharsets.UTF_8));
+            } catch (Throwable ignored) {
+            }
             fail("retransform failed for " + className + ": " + causeChain(t));
             return;
         } finally {
@@ -1053,6 +1067,42 @@ public class McpAwtAgent {
         out.println("{\"ok\":true,\"action\":\"patchDelegate\",\"class\":"
             + jsonString(className) + ",\"method\":" + jsonString(methodName)
             + ",\"backup\":" + jsonString(backupFile.getAbsolutePath())
+            + ",\"windows\":[],\"nodes\":[]}");
+    }
+
+    // Diagnostic: is classToProbe visible from anchorClass's loader?
+    private static void doProbeClass(String classToProbe, String anchorClass) {
+        ClassLoader anchorLoader = null;
+        String anchorLoaderName = "null";
+        if (INSTRUMENTATION != null && anchorClass.length() > 0) {
+            for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
+                if (c.getName().equals(anchorClass)) {
+                    anchorLoader = c.getClassLoader();
+                    anchorLoaderName = String.valueOf(anchorLoader);
+                    break;
+                }
+            }
+        }
+        String viaAnchor = "no-anchor";
+        try {
+            Class<?> pc = Class.forName(classToProbe, false, anchorLoader);
+            viaAnchor = "OK loader=" + pc.getClassLoader();
+        } catch (Throwable t) {
+            viaAnchor = "FAIL " + causeChain(t);
+        }
+        String viaSelf = "FAIL";
+        try {
+            Class<?> pc = Class.forName(classToProbe, false, McpAwtAgent.class.getClassLoader());
+            viaSelf = "OK loader=" + pc.getClassLoader();
+        } catch (Throwable t) {
+            viaSelf = "FAIL " + causeChain(t);
+        }
+        out.println("{\"ok\":true,\"action\":\"probeClass\",\"class\":" + jsonString(classToProbe)
+            + ",\"anchor\":" + jsonString(anchorClass)
+            + ",\"anchorLoader\":" + jsonString(anchorLoaderName)
+            + ",\"viaAnchor\":" + jsonString(viaAnchor)
+            + ",\"viaSelf\":" + jsonString(viaSelf)
+            + ",\"selfLoader\":" + jsonString(String.valueOf(McpAwtAgent.class.getClassLoader()))
             + ",\"windows\":[],\"nodes\":[]}");
     }
 
@@ -1110,6 +1160,15 @@ public class McpAwtAgent {
                     .replace(File.separatorChar, '.');
                 into.put(name, Files.readAllBytes(f.toPath()));
             }
+        }
+    }
+
+    private static String probeVia(String cn, Class<?> anchor) {
+        try {
+            Class<?> pc = Class.forName(cn, false, anchor.getClassLoader());
+            return "OK loader=" + pc.getClassLoader();
+        } catch (Throwable t) {
+            return "FAIL " + causeChain(t);
         }
     }
 
