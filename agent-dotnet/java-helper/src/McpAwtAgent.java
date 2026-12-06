@@ -412,9 +412,21 @@ public class McpAwtAgent {
         }
         hidePanel();
         JPanel panel = buildPanel();
+        panel.setPreferredSize(new java.awt.Dimension(540, 150));
         content.add(panel, BorderLayout.SOUTH);
         content.revalidate();
         content.repaint();
+        // The host layout may not be BorderLayout (Genoma's internal frames
+        // ignore SOUTH and leave the panel at 0x0): pin explicit bounds at
+        // the bottom-right of the content area so it is actually visible.
+        int cw = content.getWidth();
+        int ch = content.getHeight();
+        if (cw > 0 && ch > 0) {
+            panel.setBounds(Math.max(0, cw - 560), Math.max(0, ch - 170), 540, 150);
+            panel.setVisible(true);
+            content.revalidate();
+            content.repaint();
+        }
         out.println("{\"ok\":true,\"action\":\"panel-show\",\"host\":" + jsonString(host)
             + ",\"windows\":[],\"nodes\":[]}");
     }
