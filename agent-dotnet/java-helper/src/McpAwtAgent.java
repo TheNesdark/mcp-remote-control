@@ -964,15 +964,16 @@ public class McpAwtAgent {
         final String methodDesc = p[2];
         final String delegateInternal = p[3].replace('.', '/');
         final String delegateMethod = p[4];
-        Class<?> found = null;
+        final List<Class<?>> targets = new ArrayList<Class<?>>();
         for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
-            if (c.getName().equals(className)) { found = c; break; }
+            if (c.getName().equals(className)) targets.add(c);
         }
-        if (found == null) { fail("class not loaded: " + className); return; }
-        final Class<?> target = found;
-        if (!INSTRUMENTATION.isModifiableClass(target)) {
-            fail("class is not modifiable: " + className);
-            return;
+        if (targets.isEmpty()) { fail("class not loaded: " + className); return; }
+        for (Class<?> t : targets) {
+            if (!INSTRUMENTATION.isModifiableClass(t)) {
+                fail("class is not modifiable: " + className + " loader=" + t.getClassLoader());
+                return;
+            }
         }
         File base = new File(backupBase.length() == 0 ? "." : backupBase);
         File backupRoot = new File(base, String.valueOf(System.currentTimeMillis()));
@@ -981,7 +982,7 @@ public class McpAwtAgent {
         ClassFileTransformer transformer = new ClassFileTransformer() {
             public byte[] transform(ClassLoader loader, String cn, Class<?> c,
                     ProtectionDomain pd, byte[] buf) {
-                if (c != target) return null;
+                if (c == null || !targets.contains(c)) return null;
                 try {
                     backupFile.getParentFile().mkdirs();
                     Files.write(backupFile.toPath(), buf);
@@ -1042,7 +1043,7 @@ public class McpAwtAgent {
                 cr.accept(cv, 0);
                 byte[] patched = cw.toByteArray();
                 try {
-                    DefiningLoader child = new DefiningLoader(target.getClassLoader());
+                    DefiningLoader child = new DefiningLoader(c.getClassLoader());
                     child.def(className, patched);
                     Files.write(new File(backupFile.getParentFile().getParentFile(), "diag.txt").toPath(),
                         ("childDefine=OK cn=" + cn + "\n").getBytes(StandardCharsets.UTF_8),
@@ -1073,12 +1074,12 @@ public class McpAwtAgent {
         };
         INSTRUMENTATION.addTransformer(transformer, true);
         try {
-            INSTRUMENTATION.retransformClasses(target);
+            INSTRUMENTATION.retransformClasses(targets.toArray(new Class<?>[0]));
         } catch (Throwable t) {
             try {
                 backupRoot.mkdirs();
                 String diag = "delegate=" + p[3] + " via target loader: "
-                    + probeVia(p[3], target) + "\nerror=" + causeChain(t) + "\n";
+                    + probeVia(p[3], targets.get(0)) + "\nerror=" + causeChain(t) + "\n";
                 if (t.getCause() != null && t.getCause().getMessage() != null) {
                     diag += "causeMsg=" + t.getCause().getMessage() + "\n";
                 }
@@ -1096,8 +1097,15 @@ public class McpAwtAgent {
         } finally {
             INSTRUMENTATION.removeTransformer(transformer);
         }
+        StringBuilder loaders = new StringBuilder();
+        for (Class<?> t : targets) {
+            if (loaders.length() > 0) loaders.append(';');
+            loaders.append(t.getClassLoader());
+        }
         out.println("{\"ok\":true,\"action\":\"patchDelegate\",\"class\":"
             + jsonString(className) + ",\"method\":" + jsonString(methodName)
+            + ",\"count\":" + targets.size()
+            + ",\"loaders\":" + jsonString(loaders.toString())
             + ",\"backup\":" + jsonString(backupFile.getAbsolutePath())
             + ",\"windows\":[],\"nodes\":[]}");
     }
@@ -1107,13 +1115,25 @@ public class McpAwtAgent {
         ClassLoader anchorLoader = null;
         String anchorLoaderName = "null";
         if (INSTRUMENTATION != null && anchorClass.length() > 0) {
+            StringBuilder all = new StringBuilder();
+            int matches = 0;
             for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
                 if (c.getName().equals(anchorClass)) {
-                    anchorLoader = c.getClassLoader();
-                    anchorLoaderName = String.valueOf(anchorLoader);
-                    break;
+                    matches++;
+                    if (anchorLoader == null) anchorLoader = c.getClassLoader();
+                    if (all.length() > 0) all.append(';');
+                    String loc = "?";
+                    try {
+                        if (c.getProtectionDomain() != null
+                                && c.getProtectionDomain().getCodeSource() != null) {
+                            loc = String.valueOf(c.getProtectionDomain().getCodeSource().getLocation());
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    all.append("loader=").append(c.getClassLoader()).append(" loc=").append(loc);
                 }
             }
+            anchorLoaderName = matches + " copies: " + all.toString();
         }
         String viaAnchor = "no-anchor";
         try {
