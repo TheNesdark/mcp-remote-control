@@ -1,6 +1,8 @@
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Container;
+import java.awt.FlowLayout;
+import java.awt.Frame;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Window;
@@ -8,6 +10,7 @@ import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.lang.instrument.ClassFileTransformer;
@@ -25,11 +28,16 @@ import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import java.security.ProtectionDomain;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -42,15 +50,21 @@ import javax.swing.BorderFactory;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComboBox;
+import javax.swing.JDialog;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
+import javax.swing.JMenu;
+import javax.swing.JMenuBar;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
 import javax.swing.JPasswordField;
+import javax.swing.JScrollPane;
 import javax.swing.JTabbedPane;
 import javax.swing.JTable;
 import javax.swing.JTextField;
 import javax.swing.JTree;
 import javax.swing.SwingUtilities;
+import javax.swing.table.DefaultTableModel;
 import javax.swing.table.TableModel;
 import javax.swing.tree.TreePath;
 
@@ -356,7 +370,7 @@ public class McpAwtAgent {
 
     private static void dumpJson(List<WinRec> wins) {
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"helperVersion\":\"1.0.86\",\"windows\":[");
+        sb.append("{\"helperVersion\":\"1.0.87\",\"windows\":[");
         boolean firstWin = true;
         for (WinRec wr : wins) {
             if (!firstWin) sb.append(",");
@@ -1064,10 +1078,14 @@ public class McpAwtAgent {
         }
         String targetClassName = p0[0];
         String snippetClassName = p0[3];
+        java.util.List<Class<?>> copies = new java.util.ArrayList<Class<?>>();
         Class<?> target = null;
         if (INSTRUMENTATION != null) {
             for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
-                if (c.getName().equals(targetClassName)) { target = c; break; }
+                if (c.getName().equals(targetClassName)) {
+                    copies.add(c);
+                    if (target == null) target = c;
+                }
             }
         }
         if (target == null) { fail("class not loaded: " + targetClassName); return; }
@@ -1081,12 +1099,40 @@ public class McpAwtAgent {
         try {
             // Reflective: privateLookupIn/defineClass are Java 9+ APIs and
             // this helper compiles with --release 8.
+            // Define the snippet in EVERY loader that has a copy of the
+            // target class: apps here run from several loaders (the app
+            // loader and this agent's DefiningLoader), and a patched copy
+            // can only resolve its delegate in its own loader. Defining
+            // only in the first copy's loader leaves the running copy
+            // failing with NoClassDefFoundError when the delegate fires.
             Method pli = java.lang.invoke.MethodHandles.class.getMethod("privateLookupIn",
                 Class.class, java.lang.invoke.MethodHandles.Lookup.class);
-            Object lookup = pli.invoke(null, target,
-                java.lang.invoke.MethodHandles.lookup());
-            Method def = lookup.getClass().getMethod("defineClass", byte[].class);
-            def.invoke(lookup, snippetBytes);
+            java.util.Set<ClassLoader> loaders = java.util.Collections.newSetFromMap(
+                new java.util.IdentityHashMap<ClassLoader, Boolean>());
+            int defined = 0;
+            StringBuilder defineErrors = new StringBuilder();
+            for (Class<?> copy : copies) {
+                ClassLoader cl = copy.getClassLoader();
+                if (!loaders.add(cl)) continue;
+                try {
+                    Object lookup = pli.invoke(null, copy,
+                        java.lang.invoke.MethodHandles.lookup());
+                    Method def = lookup.getClass().getMethod("defineClass", byte[].class);
+                    def.invoke(lookup, snippetBytes);
+                    defined++;
+                } catch (Throwable t) {
+                    String msg = causeChain(t);
+                    if (msg.contains("duplicate class definition")) {
+                        defined++;
+                    } else {
+                        defineErrors.append(cl).append(": ").append(msg).append("; ");
+                    }
+                }
+            }
+            if (defined == 0) {
+                fail("snippet defineClass failed in all loaders: " + defineErrors);
+                return;
+            }
         } catch (Throwable t) {
             fail("snippet defineClass failed: " + causeChain(t));
             return;
