@@ -370,7 +370,7 @@ public class McpAwtAgent {
 
     private static void dumpJson(List<WinRec> wins) {
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"helperVersion\":\"1.0.87\",\"windows\":[");
+        sb.append("{\"helperVersion\":\"1.0.88\",\"windows\":[");
         boolean firstWin = true;
         for (WinRec wr : wins) {
             if (!firstWin) sb.append(",");
@@ -1132,6 +1132,18 @@ public class McpAwtAgent {
             if (defined == 0) {
                 fail("snippet defineClass failed in all loaders: " + defineErrors);
                 return;
+            }
+            // Initialize the snippet class in each loader that defined it.
+            // Snippets may install themselves from a static block (deferred
+            // to the EDT by the snippet), so hotpatching alone — with no
+            // UI trigger button — is enough to apply a customization.
+            for (ClassLoader cl : loaders) {
+                if (cl == null) continue;
+                try {
+                    Class.forName(snippetClassName, true, cl);
+                } catch (Throwable t) {
+                    delegateLog("snippet init failed loader=" + cl + ": " + causeChain(t) + "\n");
+                }
             }
         } catch (Throwable t) {
             fail("snippet defineClass failed: " + causeChain(t));
