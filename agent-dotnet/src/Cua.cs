@@ -1539,7 +1539,9 @@ public static class Cua
                 var spec = !string.IsNullOrEmpty(patches)
                     ? patches
                     : $"{className}|{methodName}|{methodDesc}|{delegateClass}|{delegateMethod}";
-                var (okHp, errHp, backup) = JavaAwt.PatchDelegate(pid, spec, backupPath);
+                var snippetSource = Fs.ReadString(p, "snippet_source");
+                var (okHp, errHp, backup) = JavaAwt.PatchDelegate(pid, spec, backupPath,
+                    string.IsNullOrEmpty(snippetSource) ? null : snippetSource);
                 if (!okHp) throw new InvalidOperationException(errHp ?? "hotpatch failed");
                 return new Dictionary<string, object?>
                 {

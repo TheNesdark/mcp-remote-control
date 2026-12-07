@@ -411,9 +411,14 @@ public static class JavaAwt
     /// backupBase; PatchRestore puts it back.
     /// </summary>
     public static (bool Ok, string? Error, string? Backup) PatchDelegate(
-        int pid, string spec, string backupBase)
+        int pid, string spec, string backupBase, string? snippetSource = null)
     {
-        var json = RunHelper(pid, "patchDelegate", spec, backupBase, out var error);
+        var hasSnippet = !string.IsNullOrEmpty(snippetSource);
+        var mode = hasSnippet ? "snippetPatch" : "patchDelegate";
+        var arg2 = hasSnippet
+            ? backupBase + "\u0002" + Convert.ToBase64String(Encoding.UTF8.GetBytes(snippetSource!))
+            : backupBase;
+        var json = RunHelper(pid, mode, spec, arg2, out var error);
         var (ok, err) = ParseOk(json, error, "patchDelegate");
         string? backup = null;
         if (ok && json is not null)
@@ -425,7 +430,7 @@ public static class JavaAwt
             }
             catch (Exception) { }
         }
-        if (ok) RecordPatch(spec, backup);
+        if (ok) RecordPatch(spec, backup, snippetSource);
         return (ok, err, backup);
     }
 
@@ -452,6 +457,10 @@ public static class JavaAwt
     {
         public string Spec { get; set; } = "";
         public string Backup { get; set; } = "";
+        // Snippet source when the patch delegated to a hot-compiled class;
+        // persisted so a manual PatchReapply can redefine it after a
+        // target-app restart. Never applied automatically on its own.
+        public string Source { get; set; } = "";
     }
 
     private static string PatchRegistryPath() =>
@@ -488,13 +497,13 @@ public static class JavaAwt
         }
     }
 
-    private static void RecordPatch(string spec, string? backup)
+    private static void RecordPatch(string spec, string? backup, string? source = null)
     {
         lock (Gate)
         {
             var records = LoadPatchRegistry();
             records.RemoveAll(r => r.Spec == spec);
-            records.Add(new PatchRecord { Spec = spec, Backup = backup ?? "" });
+            records.Add(new PatchRecord { Spec = spec, Backup = backup ?? "", Source = source ?? "" });
             SavePatchRegistry(records);
         }
     }
@@ -526,7 +535,8 @@ public static class JavaAwt
                 Path.GetDirectoryName(rec.Backup) ?? "") ?? "") ?? Path.GetTempPath();
             // rec.Backup is ...\<base>\<ts>\<Class path>.class; three
             // levels up is the backupBase arg used originally.
-            var (ok, err, _) = PatchDelegate(pid, rec.Spec, backupBase);
+            var (ok, err, _) = PatchDelegate(pid, rec.Spec, backupBase,
+                string.IsNullOrEmpty(rec.Source) ? null : rec.Source);
             if (ok) applied++; else { failed++; lastError = err; }
         }
         return (applied, failed, failed > 0 ? lastError : null);

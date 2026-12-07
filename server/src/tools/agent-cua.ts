@@ -67,6 +67,7 @@ interface CuaArgsBag {
   method_desc?: string;
   delegate_class?: string;
   delegate_method?: string;
+  snippet_source?: string;
   patches?: string;
   path?: string;
   spec?: unknown;
@@ -649,6 +650,7 @@ export function registerAgentCuaTools(
       method_name: z.string().optional().describe("hotpatch: method to replace, e.g. grabarRegistro."),
       method_desc: z.string().optional().describe("hotpatch: JVM descriptor (default ()V). Only zero-arg void methods are supported for delegation."),
       patches: z.string().optional().describe("hotpatch: several entries in ONE retransformation, newline-separated class|method|desc|delegateClass|delegateMethod (required when patching more than one method of a class, otherwise later patches would drop earlier ones)."),
+      snippet_source: z.string().max(20000).optional().describe("hotpatch (optional): Java source of the delegate class (same package as the patched class, static void run(Object, Object[])). Compiled in the target JVM and defined hot — new logic ships as data, no MCP redeploy."),
       delegate_class: z.string().optional().describe("hotpatch: static helper class in the MCP agent, e.g. McpAwtAgent."),
       delegate_method: z.string().optional().describe("hotpatch: static helper method, signature (Object, Object[]) -> void."),
       path: z.string().optional().describe("hotpatch: backup base dir on the target machine (default %TEMP%\\mrc-hotpatch-backups). hotpatchRestore: backup dir returned by hotpatch."),

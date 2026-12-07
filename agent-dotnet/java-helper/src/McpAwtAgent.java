@@ -16,6 +16,14 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import javax.tools.Diagnostic;
+import javax.tools.DiagnosticCollector;
+import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
+import javax.tools.StandardJavaFileManager;
+import javax.tools.ToolProvider;
 import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -107,7 +115,7 @@ public class McpAwtAgent {
                 public void run() { execute(mode, arg1, arg2); }
             };
             boolean direct = "patchDelegate".equals(mode) || "patchRestore".equals(mode)
-                || "probeClass".equals(mode);
+                || "probeClass".equals(mode) || "snippetPatch".equals(mode);
             if (direct || SwingUtilities.isEventDispatchThread()) {
                 job.run();
             } else {
@@ -157,6 +165,8 @@ public class McpAwtAgent {
             doSetProp(wins, arg1, arg2);
         } else if ("patchDelegate".equals(mode)) {
             doPatchDelegate(arg1, arg2);
+        } else if ("snippetPatch".equals(mode)) {
+            doSnippetPatch(arg1, arg2);
         } else if ("probeClass".equals(mode)) {
             doProbeClass(arg1, arg2);
         } else if ("patchRestore".equals(mode)) {
@@ -346,7 +356,7 @@ public class McpAwtAgent {
 
     private static void dumpJson(List<WinRec> wins) {
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"helperVersion\":\"1.0.84\",\"windows\":[");
+        sb.append("{\"helperVersion\":\"1.0.85\",\"windows\":[");
         boolean firstWin = true;
         for (WinRec wr : wins) {
             if (!firstWin) sb.append(",");
@@ -1012,6 +1022,125 @@ public class McpAwtAgent {
         };
         cr.accept(cv, 0);
         return cw.toByteArray();
+    }
+
+    // snippetPatch: compile a Java source snippet IN THIS JVM (the target
+    // app runs on a JDK), define it in the target class's loader/package
+    // via MethodHandles.privateLookupIn(...).defineClass, then apply the
+    // normal patchDelegate transform delegating to it. arg2 is
+    // backupBase + \u0002 + base64(source). The snippet class must live in
+    // the SAME package as the patched class and expose the delegate
+    // method from the spec (static void m(Object, Object[])). New logic
+    // ships as data (the source) — no agent redeploy needed to change it.
+    // NOTE: patches are in-memory only; nothing reapplies them
+    // automatically when the target app restarts.
+    private static void doSnippetPatch(String spec, String arg2) {
+        String[] parts = arg2.split("\u0002", -1);
+        if (parts.length != 2) {
+            fail("snippetPatch arg2 expects backupBase + \\u0002 + base64(source)");
+            return;
+        }
+        String backupBase = parts[0];
+        String source;
+        try {
+            source = new String(Base64.getDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            fail("snippet source is not valid base64: " + causeChain(t));
+            return;
+        }
+        String firstLine = spec.split("\n", -1)[0].trim();
+        String[] p0 = firstLine.split("\\|", -1);
+        if (p0.length != 5) {
+            fail("snippetPatch spec expects class|method|desc|delegateClass|delegateMethod per line");
+            return;
+        }
+        String targetClassName = p0[0];
+        String snippetClassName = p0[3];
+        Class<?> target = null;
+        if (INSTRUMENTATION != null) {
+            for (Class<?> c : INSTRUMENTATION.getAllLoadedClasses()) {
+                if (c.getName().equals(targetClassName)) { target = c; break; }
+            }
+        }
+        if (target == null) { fail("class not loaded: " + targetClassName); return; }
+        byte[] snippetBytes;
+        try {
+            snippetBytes = compileSnippet(snippetClassName, source, target);
+        } catch (Throwable t) {
+            fail("snippet compile failed: " + causeChain(t));
+            return;
+        }
+        try {
+            // Reflective: privateLookupIn/defineClass are Java 9+ APIs and
+            // this helper compiles with --release 8.
+            Method pli = java.lang.invoke.MethodHandles.class.getMethod("privateLookupIn",
+                Class.class, java.lang.invoke.MethodHandles.Lookup.class);
+            Object lookup = pli.invoke(null, target,
+                java.lang.invoke.MethodHandles.lookup());
+            Method def = lookup.getClass().getMethod("defineClass", byte[].class);
+            def.invoke(lookup, snippetBytes);
+        } catch (Throwable t) {
+            fail("snippet defineClass failed: " + causeChain(t));
+            return;
+        }
+        doPatchDelegate(spec, backupBase);
+    }
+
+    private static byte[] compileSnippet(String fqcn, String source, Class<?> target)
+            throws Exception {
+        JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
+        if (compiler == null) {
+            throw new IllegalStateException(
+                "no system Java compiler in this JVM (JRE without jdk.compiler?)");
+        }
+        String simple = fqcn.substring(fqcn.lastIndexOf('.') + 1);
+        File dir = new File(System.getProperty("java.io.tmpdir"),
+            "mrc-snippets/" + Math.abs(source.hashCode()) + "-" + simple);
+        dir.mkdirs();
+        File srcFile = new File(dir, simple + ".java");
+        Files.write(srcFile.toPath(), source.getBytes(StandardCharsets.UTF_8));
+        StringBuilder cp = new StringBuilder();
+        String classPath = System.getProperty("java.class.path");
+        if (classPath != null && classPath.length() > 0) cp.append(classPath);
+        try {
+            java.security.CodeSource cs = target.getProtectionDomain().getCodeSource();
+            if (cs != null && cs.getLocation() != null) {
+                if (cp.length() > 0) cp.append(File.pathSeparator);
+                cp.append(new File(cs.getLocation().toURI()).getAbsolutePath());
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            java.security.CodeSource cs = McpAwtAgent.class.getProtectionDomain().getCodeSource();
+            if (cs != null && cs.getLocation() != null) {
+                if (cp.length() > 0) cp.append(File.pathSeparator);
+                cp.append(new File(cs.getLocation().toURI()).getAbsolutePath());
+            }
+        } catch (Throwable ignored) {
+        }
+        DiagnosticCollector<JavaFileObject> diags = new DiagnosticCollector<JavaFileObject>();
+        StandardJavaFileManager fm =
+            compiler.getStandardFileManager(diags, null, StandardCharsets.UTF_8);
+        Boolean ok;
+        try {
+            ok = compiler.getTask(null, fm, diags,
+                Arrays.asList("-cp", cp.toString(), "-d", dir.getAbsolutePath(),
+                    "-encoding", "UTF-8"),
+                null, fm.getJavaFileObjects(srcFile)).call();
+        } finally {
+            fm.close();
+        }
+        if (!Boolean.TRUE.equals(ok)) {
+            StringBuilder sb = new StringBuilder();
+            for (Diagnostic<? extends JavaFileObject> d : diags.getDiagnostics()) {
+                sb.append("line ").append(d.getLineNumber()).append(": ")
+                    .append(d.getMessage(null)).append("; ");
+            }
+            throw new IllegalStateException(sb.toString());
+        }
+        Path classFilePath = dir.toPath().resolve(
+            fqcn.replace('.', File.separatorChar) + ".class");
+        return Files.readAllBytes(classFilePath);
     }
 
     private static void doPatchDelegate(String spec, String backupBase) {
