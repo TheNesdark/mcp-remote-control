@@ -356,7 +356,7 @@ public class McpAwtAgent {
 
     private static void dumpJson(List<WinRec> wins) {
         StringBuilder sb = new StringBuilder();
-        sb.append("{\"helperVersion\":\"1.0.85\",\"windows\":[");
+        sb.append("{\"helperVersion\":\"1.0.86\",\"windows\":[");
         boolean firstWin = true;
         for (WinRec wr : wins) {
             if (!firstWin) sb.append(",");
@@ -1043,9 +1043,17 @@ public class McpAwtAgent {
         String backupBase = parts[0];
         String source;
         try {
-            source = new String(Base64.getDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+            // parts[1] is a FILE path on this machine (attach options are
+            // length-limited; the caller writes the source to a temp file).
+            java.io.File srcFile = new File(parts[1]);
+            if (srcFile.isFile()) {
+                source = new String(Files.readAllBytes(srcFile.toPath()), StandardCharsets.UTF_8);
+            } else {
+                source = new String(Base64.getDecoder().decode(parts[1]), StandardCharsets.UTF_8);
+            }
+            if (source.startsWith("\uFEFF")) source = source.substring(1);
         } catch (Throwable t) {
-            fail("snippet source is not valid base64: " + causeChain(t));
+            fail("snippet source unreadable: " + causeChain(t));
             return;
         }
         String firstLine = spec.split("\n", -1)[0].trim();
@@ -1125,7 +1133,7 @@ public class McpAwtAgent {
         try {
             ok = compiler.getTask(null, fm, diags,
                 Arrays.asList("-cp", cp.toString(), "-d", dir.getAbsolutePath(),
-                    "-encoding", "UTF-8"),
+                    "-encoding", "UTF-8", "-proc:none"),
                 null, fm.getJavaFileObjects(srcFile)).call();
         } finally {
             fm.close();

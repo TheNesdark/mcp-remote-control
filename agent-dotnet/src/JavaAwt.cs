@@ -415,9 +415,19 @@ public static class JavaAwt
     {
         var hasSnippet = !string.IsNullOrEmpty(snippetSource);
         var mode = hasSnippet ? "snippetPatch" : "patchDelegate";
-        var arg2 = hasSnippet
-            ? backupBase + "\u0002" + Convert.ToBase64String(Encoding.UTF8.GetBytes(snippetSource!))
-            : backupBase;
+        string arg2 = backupBase;
+        if (hasSnippet)
+        {
+            // Attach options are length-limited: ship the source as a file.
+            var srcBytes = Encoding.UTF8.GetBytes(snippetSource!);
+            var hash = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(srcBytes))[..12].ToLowerInvariant();
+            var dir = Path.Combine(Path.GetTempPath(), "mrc-snippets");
+            Directory.CreateDirectory(dir);
+            var srcPath = Path.Combine(dir, "snippet-" + hash + ".java");
+            File.WriteAllBytes(srcPath, srcBytes);
+            arg2 = backupBase + "\u0002" + srcPath;
+        }
         var json = RunHelper(pid, mode, spec, arg2, out var error);
         var (ok, err) = ParseOk(json, error, "patchDelegate");
         string? backup = null;
