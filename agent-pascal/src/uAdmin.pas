@@ -27,6 +27,8 @@ uses
 { ---------------- WinSpool ---------------- }
 
 type
+  TCP1252String = String[1252];
+
   TPrinterInfo2W = record
     pServerName: PWideChar;
     pPrinterName: PWideChar;
@@ -107,7 +109,7 @@ function SpoolSetJob(hPrinter: THandle; jobId, level: DWORD; info: Pointer;
   command: DWORD): BOOL;
   stdcall; external 'winspool.drv' name 'SetJobW';
 
-function W2A1252(const WS: WideString): String;
+function W2A1252(const WS: WideString): TCP1252String;
 var
   Need: Integer;
 begin
@@ -122,7 +124,7 @@ begin
     PAnsiChar(Result), Need, nil, nil);
 end;
 
-function W2A(P: PWideChar): String;
+function W2A(P: PWideChar): TCP1252String;
 begin
   if P = nil then
     Result := ''
@@ -130,12 +132,11 @@ begin
     Result := W2A1252(WideString(P));
 end;
 
-{ TJSONString from a CP1252 AnsiString: force the 1252 codepage tag so
-  fpjson converts it as CP1252 even when the system codepage is UTF-8
+{ TJSONString from a CP1252 string: the String[1252] tag makes fpjson
+  convert it as CP1252 even when the system codepage is UTF-8
   (otherwise accented names come out double-encoded). }
-function JStrA(S: String): TJSONString;
+function JStrA(const S: TCP1252String): TJSONString;
 begin
-  SetCodePage(S, 1252, False);
   Result := TJSONString.Create(S);
 end;
 
