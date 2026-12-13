@@ -107,6 +107,7 @@ const
 var
   Gate: TRTLCriticalSection;
   LegacyByPid: TStringList;
+  AttachFail: TStringList; // "pid|mode" -> "<until-tick>|<error>" (30 s cooldown)
   CachePids: array of Integer;
   CacheHwnds: array of Int64;
   CacheExpires: array of Int64;
@@ -450,8 +451,9 @@ function FindJavaExe(Pid: Integer; out UseModules: Boolean;
   out ToolsJar: String): String;
 var
   Cands: TStringList;
-  I: Integer;
-  Cand, BinDir, HomeDir: String;
+  I, Pass: Integer;
+  Cand, BinDir, HomeDir, CandTools: String;
+  CandModules, Capable: Boolean;
 begin
   Result := '';
   UseModules := False;
@@ -459,17 +461,28 @@ begin
   Cands := TStringList.Create;
   try
     AddJavaCandidates(Pid, Cands);
-    for I := 0 to Cands.Count - 1 do
-    begin
-      Cand := Cands[I];
-      if (Cand = '') or not FileExists(Cand) then Continue;
-      BinDir := ExtractFileDir(Cand);
-      HomeDir := ExtractFileDir(BinDir);
-      UseModules := FileExists(IncludeTrailingPathDelimiter(HomeDir) + 'lib\modules');
-      ToolsJar := IncludeTrailingPathDelimiter(HomeDir) + 'lib\tools.jar';
-      if not FileExists(ToolsJar) then ToolsJar := '';
-      Exit(Cand);
-    end;
+    { Pass 1: first candidate that can actually host the attach API
+      (tools.jar for Java 8, a JDK on Java 9+). The target JVM's own
+      JRE java.exe comes first in the list but has neither, which made
+      every attach die with "produced no output" on JRE-only machines.
+      Pass 2: legacy behavior (first existing java.exe). }
+    for Pass := 1 to 2 do
+      for I := 0 to Cands.Count - 1 do
+      begin
+        Cand := Cands[I];
+        if (Cand = '') or not FileExists(Cand) then Continue;
+        BinDir := ExtractFileDir(Cand);
+        HomeDir := ExtractFileDir(BinDir);
+        CandTools := IncludeTrailingPathDelimiter(HomeDir) + 'lib\tools.jar';
+        if not FileExists(CandTools) then CandTools := '';
+        CandModules := FileExists(IncludeTrailingPathDelimiter(HomeDir) + 'lib\modules');
+        Capable := (CandTools <> '') or
+          FileExists(IncludeTrailingPathDelimiter(BinDir) + 'javac.exe');
+        if (Pass = 1) and not Capable then Continue;
+        UseModules := CandModules;
+        ToolsJar := CandTools;
+        Exit(Cand);
+      end;
   finally
     Cands.Free;
   end;
@@ -579,6 +592,65 @@ begin
   Track(True, '', StartTick);
 end;
 
+procedure NoteAttachFail(Pid: Integer; const Mode, ErrText: String);
+begin
+  if ErrText = '' then Exit;
+  EnterCriticalSection(Gate);
+  try
+    AttachFail.Values[IntToStr(Pid) + '|' + Mode] :=
+      IntToStr(Int64(GetTickCount64) + 30000) + '|' + ErrText;
+  finally
+    LeaveCriticalSection(Gate);
+  end;
+end;
+
+procedure ClearAttachFail(Pid: Integer; const Mode: String);
+var
+  Idx: Integer;
+begin
+  EnterCriticalSection(Gate);
+  try
+    Idx := AttachFail.IndexOfName(IntToStr(Pid) + '|' + Mode);
+    if Idx >= 0 then AttachFail.Delete(Idx);
+  finally
+    LeaveCriticalSection(Gate);
+  end;
+end;
+
+function AttachFailActive(Pid: Integer; const Mode: String;
+  out ErrText: String): Boolean;
+var
+  Key, V: String;
+  Idx, P: Integer;
+  UntilTick: Int64;
+begin
+  Result := False;
+  ErrText := '';
+  Key := IntToStr(Pid) + '|' + Mode;
+  EnterCriticalSection(Gate);
+  try
+    Idx := AttachFail.IndexOfName(Key);
+    if Idx < 0 then Exit;
+    V := AttachFail.Values[Key];
+    P := Pos('|', V);
+    if P = 0 then
+    begin
+      AttachFail.Delete(Idx);
+      Exit;
+    end;
+    UntilTick := StrToInt64Def(Copy(V, 1, P - 1), 0);
+    if Int64(GetTickCount64) > UntilTick then
+    begin
+      AttachFail.Delete(Idx);
+      Exit;
+    end;
+    ErrText := Copy(V, P + 1, MaxInt);
+    Result := True;
+  finally
+    LeaveCriticalSection(Gate);
+  end;
+end;
+
 function RunHelper(Pid: Integer; const Mode, Arg1, Arg2: String;
   HasArg1, HasArg2: Boolean; out ErrText: String): String;
 var
@@ -599,11 +671,22 @@ begin
     ErrText := 'this JVM was first attached with an older AWT helper (dump only); restart the Java app to enable AWT actions';
     Exit;
   end;
+  if AttachFailActive(Pid, Mode, ErrText) then Exit; // recent failure for this pid+mode: fail fast
   Result := RunHelperOnce(Pid, Mode, Arg1, Arg2, HasArg1, HasArg2, Legacy, ErrText);
-  if (Result <> '') or Legacy or (Mode <> 'dump') then Exit;
+  if Result <> '' then
+  begin
+    ClearAttachFail(Pid, Mode);
+    Exit;
+  end;
+  if Legacy or (Mode <> 'dump') then
+  begin
+    NoteAttachFail(Pid, Mode, ErrText);
+    Exit;
+  end;
   Retry := RunHelperOnce(Pid, Mode, '', '', False, False, True, RetryErr);
   if Retry <> '' then
   begin
+    ClearAttachFail(Pid, Mode);
     EnterCriticalSection(Gate);
     try
       if LegacyByPid.IndexOf(IntToStr(Pid)) < 0 then LegacyByPid.Add(IntToStr(Pid));
@@ -616,6 +699,7 @@ begin
     Exit(Retry);
   end;
   if RetryErr <> '' then ErrText := RetryErr;
+  NoteAttachFail(Pid, Mode, ErrText);
 end;
 
 { ---------------- parse tree ---------------- }
@@ -1519,7 +1603,10 @@ initialization
   InitializeCriticalSection(Gate);
   LegacyByPid := TStringList.Create;
   LegacyByPid.CaseSensitive := False;
+  AttachFail := TStringList.Create;
+  AttachFail.CaseSensitive := False;
 finalization
   LegacyByPid.Free;
+  AttachFail.Free;
   DeleteCriticalSection(Gate);
 end.

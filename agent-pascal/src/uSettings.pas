@@ -59,7 +59,8 @@ function  SettingsCurrent: TAgentSettings;
 function DpapiProtectToB64(const Plain: String): String;
 function DpapiUnprotectFromB64(const B64: String): String;
 
-{ Autostart (HKCU Run, own value name so both agents can coexist) }
+{ Autostart (Startup-folder shortcut; the legacy HKCU Run value is
+  still read for migration and deleted once the shortcut exists) }
 function AutostartIsEnabled: Boolean;
 procedure AutostartSetEnabled(Enabled: Boolean);
 function AutostartSetCommand(const Exe, Name_, Server, Token: String): Boolean;
@@ -563,9 +564,78 @@ begin
   end;
 end;
 
-{ ---------------- autostart ---------------- }
+{ ---------------- autostart (Startup shortcut) ---------------- }
+{ The HKCU Run value with the full long command line (quoted exe +
+  --name/--server/--token/--config/--log-file, >300 chars) silently
+  never launches at logon on Windows 7 (verified with real reboots:
+  the .NET agent with its short Run value came back, this one did
+  not, and no log line was ever written). A .lnk in the user's
+  Startup folder stores target/arguments separately and does launch
+  (verified). The legacy Run value is still honored on read and is
+  deleted whenever the shortcut is written. }
 
-function AutostartIsEnabled: Boolean;
+type
+  TAutoGuidRec = record
+    D1: Cardinal; D2: Word; D3: Word; D4: array[0..7] of Byte;
+  end;
+  PFnTableA = array[0..31] of Pointer;
+  PFnTableAPtr = ^PFnTableA;
+  TFnAutoUnknown = function(Self: Pointer): Cardinal; stdcall;
+  TFnAutoSetW = function(Self: Pointer; S: PWideChar): LongInt; stdcall;
+  TFnAutoGetPath = function(Self: Pointer; Buf: PWideChar; CchMax: Integer;
+    Fd: Pointer): LongInt; stdcall;
+  TFnAutoGetArgs = function(Self: Pointer; Buf: PWideChar;
+    CchMax: Integer): LongInt; stdcall;
+  TFnAutoSave = function(Self: Pointer; Path: PWideChar;
+    Remember: LongBool): LongInt; stdcall;
+  TFnAutoLoad = function(Self: Pointer; Path: PWideChar;
+    Mode: DWORD): LongInt; stdcall;
+  TFnAutoQI = function(Self: Pointer; Iid: Pointer;
+    out PPV: Pointer): LongInt; stdcall;
+
+const
+  CLSID_ShellLinkA: TAutoGuidRec = (
+    D1: $00021401; D2: $0000; D3: $0000;
+    D4: ($C0, $00, $00, $00, $00, $00, $00, $46));
+  IID_IShellLinkWA: TAutoGuidRec = (
+    D1: $000214F9; D2: $0000; D3: $0000;
+    D4: ($C0, $00, $00, $00, $00, $00, $00, $46));
+  IID_IPersistFileA: TAutoGuidRec = (
+    D1: $0000010B; D2: $0000; D3: $0000;
+    D4: ($C0, $00, $00, $00, $00, $00, $00, $46));
+
+function AutoCoCreate(clsid: Pointer; unkOuter: Pointer; clsCtx: DWORD;
+  iid: Pointer; ppv: POINTER): LongInt; stdcall;
+  external 'ole32.dll' name 'CoCreateInstance';
+function AutoCoInit(pv: Pointer; coInit: DWORD): LongInt; stdcall;
+  external 'ole32.dll' name 'CoInitializeEx';
+procedure AutoCoUninit; stdcall;
+  external 'ole32.dll' name 'CoUninitialize';
+
+function AutoSlot(P: Pointer; Idx: Integer): Pointer;
+var
+  Vtbl: Pointer;
+begin
+  Vtbl := PPointer(P)^;
+  Result := PFnTableAPtr(Vtbl)^[Idx];
+end;
+
+procedure AutoRelease(P: Pointer);
+var
+  Fn: TFnAutoUnknown;
+begin
+  if P = nil then Exit;
+  Fn := TFnAutoUnknown(AutoSlot(P, 2));
+  if Assigned(Fn) then Fn(P);
+end;
+
+function StartupLnkPath: String;
+begin
+  Result := SpecialDir(['APPDATA'], '\AppData\Roaming') +
+    '\Microsoft\Windows\Start Menu\Programs\Startup\mrc-pascal.lnk';
+end;
+
+function LegacyRunExists: Boolean;
 var R: TRegistry;
 begin
   Result := False;
@@ -583,18 +653,15 @@ begin
   end;
 end;
 
-procedure AutostartSetEnabled(Enabled: Boolean);
+procedure LegacyRunDelete;
 var R: TRegistry;
 begin
   R := TRegistry.Create;
   try
     R.RootKey := HKEY_CURRENT_USER;
-    if not R.OpenKey(RunKey, True) then Exit;
+    if R.OpenKey(RunKey, True) then
     try
-      if Enabled then
-        R.WriteString(AutostartName, '"' + ExePath + '"')
-      else if R.ValueExists(AutostartName) then
-        R.DeleteValue(AutostartName);
+      if R.ValueExists(AutostartName) then R.DeleteValue(AutostartName);
     finally
       R.CloseKey;
     end;
@@ -603,7 +670,7 @@ begin
   end;
 end;
 
-function AutostartSetCommand(const Exe, Name_, Server, Token: String): Boolean;
+function LegacyRunWrite(const Value: String): Boolean;
 var R: TRegistry;
 begin
   Result := False;
@@ -612,9 +679,7 @@ begin
     R.RootKey := HKEY_CURRENT_USER;
     if not R.OpenKey(RunKey, True) then Exit;
     try
-      R.WriteString(AutostartName,
-        '"' + Exe + '" --name ' + Name_ + ' --server ' + Server +
-        ' --token ' + Token);
+      R.WriteString(AutostartName, Value);
       Result := True;
     finally
       R.CloseKey;
@@ -624,7 +689,7 @@ begin
   end;
 end;
 
-function AutostartRunCommand: String;
+function LegacyRunRead: String;
 var R: TRegistry;
 begin
   Result := '';
@@ -641,6 +706,154 @@ begin
   finally
     R.Free;
   end;
+end;
+
+function CreateStartupShortcut(const Exe, Args, WorkDir: String): Boolean;
+var
+  Link, Persist: Pointer;
+  HR: LongInt;
+  DidInit: Boolean;
+  Clsid, Iid, PidIid: TAutoGuidRec;
+  FnSetW: TFnAutoSetW;
+  FnSave: TFnAutoSave;
+  FnQI: TFnAutoQI;
+  WPath: WideString;
+begin
+  Result := False;
+  Link := nil;
+  Persist := nil;
+  DidInit := False;
+  HR := AutoCoInit(nil, 2); // COINIT_APARTMENTTHREADED
+  if (HR = 0) or (HR = 1) then DidInit := True; // S_OK/S_FALSE; changed-mode keeps the existing apartment
+  Clsid := CLSID_ShellLinkA;
+  Iid := IID_IShellLinkWA;
+  if AutoCoCreate(@Clsid, nil, 1, @Iid, @Link) <> 0 then
+  begin
+    if DidInit then AutoCoUninit;
+    Exit;
+  end;
+  try
+    FnSetW := TFnAutoSetW(AutoSlot(Link, 20)); // SetPath
+    if FnSetW(Link, PWideChar(WideString(Exe))) <> 0 then Exit;
+    FnSetW := TFnAutoSetW(AutoSlot(Link, 11)); // SetArguments
+    if FnSetW(Link, PWideChar(WideString(Args))) <> 0 then Exit;
+    if WorkDir <> '' then
+    begin
+      FnSetW := TFnAutoSetW(AutoSlot(Link, 9)); // SetWorkingDirectory
+      FnSetW(Link, PWideChar(WideString(WorkDir)));
+    end;
+    PidIid := IID_IPersistFileA;
+    FnQI := TFnAutoQI(AutoSlot(Link, 0));
+    if FnQI(Link, @PidIid, Persist) <> 0 then Exit;
+    FnSave := TFnAutoSave(AutoSlot(Persist, 6)); // IPersistFile.Save
+    WPath := WideString(StartupLnkPath);
+    if FnSave(Persist, PWideChar(WPath), True) <> 0 then Exit;
+    Result := True;
+  finally
+    AutoRelease(Persist);
+    AutoRelease(Link);
+    if DidInit then AutoCoUninit;
+  end;
+end;
+
+function ReadStartupShortcut(out Target, Args: String): Boolean;
+var
+  Link, Persist: Pointer;
+  HR: LongInt;
+  DidInit: Boolean;
+  Clsid, Iid, PidIid: TAutoGuidRec;
+  FnLoad: TFnAutoLoad;
+  FnQI: TFnAutoQI;
+  FnGetPath: TFnAutoGetPath;
+  FnGetArgs: TFnAutoGetArgs;
+  Buf: array[0..2047] of WideChar;
+  WPath: WideString;
+begin
+  Result := False;
+  Target := '';
+  Args := '';
+  if not FileExists(StartupLnkPath) then Exit;
+  Link := nil;
+  Persist := nil;
+  DidInit := False;
+  HR := AutoCoInit(nil, 2);
+  if (HR = 0) or (HR = 1) then DidInit := True;
+  Clsid := CLSID_ShellLinkA;
+  Iid := IID_IShellLinkWA;
+  if AutoCoCreate(@Clsid, nil, 1, @Iid, @Link) <> 0 then
+  begin
+    if DidInit then AutoCoUninit;
+    Exit;
+  end;
+  try
+    PidIid := IID_IPersistFileA;
+    FnQI := TFnAutoQI(AutoSlot(Link, 0));
+    if FnQI(Link, @PidIid, Persist) <> 0 then Exit;
+    FnLoad := TFnAutoLoad(AutoSlot(Persist, 5)); // IPersistFile.Load
+    WPath := WideString(StartupLnkPath);
+    if FnLoad(Persist, PWideChar(WPath), 0) <> 0 then Exit;
+    FillChar(Buf, SizeOf(Buf), 0);
+    FnGetPath := TFnAutoGetPath(AutoSlot(Link, 3)); // GetPath
+    FnGetPath(Link, @Buf[0], Length(Buf), nil);
+    Target := WideToAcp(WideString(PWideChar(@Buf[0])));
+    FillChar(Buf, SizeOf(Buf), 0);
+    FnGetArgs := TFnAutoGetArgs(AutoSlot(Link, 10)); // GetArguments
+    FnGetArgs(Link, @Buf[0], Length(Buf));
+    Args := WideToAcp(WideString(PWideChar(@Buf[0])));
+    Result := Target <> '';
+  finally
+    AutoRelease(Persist);
+    AutoRelease(Link);
+    if DidInit then AutoCoUninit;
+  end;
+end;
+
+function AutostartIsEnabled: Boolean;
+begin
+  Result := FileExists(StartupLnkPath) or LegacyRunExists;
+end;
+
+procedure AutostartSetEnabled(Enabled: Boolean);
+begin
+  if Enabled then
+  begin
+    if CreateStartupShortcut(ExePath, '', ExeDir) then
+      LegacyRunDelete
+    else
+      LegacyRunWrite('"' + ExePath + '"');
+  end
+  else
+  begin
+    try SysUtils.DeleteFile(StartupLnkPath); except end;
+    LegacyRunDelete;
+  end;
+end;
+
+function AutostartSetCommand(const Exe, Name_, Server, Token: String): Boolean;
+var
+  Args: String;
+begin
+  Args := '--name ' + Name_ + ' --server ' + Server + ' --token ' + Token;
+  if CreateStartupShortcut(Exe, Args, ExtractFileDir(Exe)) then
+  begin
+    LegacyRunDelete;
+    Exit(True);
+  end;
+  Result := LegacyRunWrite('"' + Exe + '" ' + Args);
+end;
+
+function AutostartRunCommand: String;
+var
+  Target, Args: String;
+begin
+  Result := '';
+  if ReadStartupShortcut(Target, Args) then
+  begin
+    Result := '"' + Target + '"';
+    if Args <> '' then Result := Result + ' ' + Args;
+    Exit;
+  end;
+  Result := LegacyRunRead;
 end;
 
 initialization

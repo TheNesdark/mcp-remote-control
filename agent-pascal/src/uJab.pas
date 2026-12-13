@@ -77,6 +77,10 @@ const
   MaxDirectChildren = 400;
   ProbeChildren = 24;
   HostileMs = 30 * 60 * 1000;
+  { Handshake-failure backoff: a JVM whose bridge never answers (jabswitch
+    not enabled) would otherwise burn the full broadcast attempt loop on
+    every tree read/find. Remember it briefly and fail fast. }
+  NoBridgeMs = 3 * 60 * 1000;
 
 type
   TFnWindowsRun = procedure; stdcall;
@@ -117,6 +121,7 @@ var
   FDirectChildren: Boolean = True;
   FDisabled: Boolean = False;
   FHostile: TStringList; // process name -> tick until
+  FNoBridge: TStringList; // process name -> tick until (handshake failed recently)
 
   FnWindowsRun: TFnWindowsRun;
   FnIsJavaWindow: TFnIsJavaWindow;
@@ -232,6 +237,60 @@ begin
       Exit;
     end;
     Result := True;
+  finally
+    LeaveCriticalSection(Gate);
+  end;
+end;
+
+procedure JabNoteNoBridge(WHandle: Int64);
+var
+  Name: String;
+begin
+  Name := ProcessNameOfPid(PidOfWindow(WHandle));
+  if Name = '' then Exit;
+  EnterCriticalSection(Gate);
+  try
+    FNoBridge.Values[Name] := IntToStr(Int64(GetTickCount64) + NoBridgeMs);
+  finally
+    LeaveCriticalSection(Gate);
+  end;
+end;
+
+function JabIsNoBridge(WHandle: Int64): Boolean;
+var
+  Name: String;
+  UntilTick, NowTick: Int64;
+begin
+  Result := False;
+  Name := ProcessNameOfPid(PidOfWindow(WHandle));
+  if Name = '' then Exit;
+  EnterCriticalSection(Gate);
+  try
+    if FNoBridge.IndexOfName(Name) < 0 then Exit;
+    UntilTick := StrToInt64Def(FNoBridge.Values[Name], 0);
+    NowTick := Int64(GetTickCount64);
+    if NowTick > UntilTick then
+    begin
+      FNoBridge.Delete(FNoBridge.IndexOfName(Name));
+      Exit;
+    end;
+    Result := True;
+  finally
+    LeaveCriticalSection(Gate);
+  end;
+end;
+
+procedure JabClearNoBridge(WHandle: Int64);
+var
+  Name: String;
+  Idx: Integer;
+begin
+  Name := ProcessNameOfPid(PidOfWindow(WHandle));
+  if Name = '' then Exit;
+  EnterCriticalSection(Gate);
+  try
+    Idx := FNoBridge.IndexOfName(Name);
+    if Idx >= 0 then FNoBridge.Delete(Idx);
   finally
     LeaveCriticalSection(Gate);
   end;
@@ -573,9 +632,14 @@ begin
       '{"hwnd":' + IntToStr(WHandle) + '}');
     Exit;
   end;
+  if JabIsNoBridge(WHandle) then Exit; // recent handshake failure: fail fast, no broadcast burn
   if not EnsureLoaded(WHandle) then Exit;
   if (not Assigned(FnIsJavaWindow)) then Exit(False);
-  if FnIsJavaWindow(HWND(WHandle)) then Exit(True);
+  if FnIsJavaWindow(HWND(WHandle)) then
+  begin
+    JabClearNoBridge(WHandle);
+    Exit(True);
+  end;
   InterlockedExchange(FWantBroadcast, 1);
   for Attempt := 0 to 7 do
   begin
@@ -586,12 +650,14 @@ begin
       begin
         LogInfo('jab: connected to the Java application',
           '{"hwnd":' + IntToStr(WHandle) + '}');
+        JabClearNoBridge(WHandle);
         InterlockedExchange(FWantBroadcast, 0);
         Exit(True);
       end;
     end;
   end;
   InterlockedExchange(FWantBroadcast, 0);
+  JabNoteNoBridge(WHandle);
   LogInfo('jab: the Java application did not answer the bridge handshake',
     '{"hwnd":' + IntToStr(WHandle) + '}');
 end;
@@ -1166,8 +1232,11 @@ initialization
   InitializeCriticalSection(Gate);
   FHostile := TStringList.Create;
   FHostile.CaseSensitive := False;
+  FNoBridge := TStringList.Create;
+  FNoBridge.CaseSensitive := False;
 finalization
   FAtRun := False;
   FHostile.Free;
+  FNoBridge.Free;
   DeleteCriticalSection(Gate);
 end.

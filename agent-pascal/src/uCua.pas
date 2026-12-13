@@ -1450,6 +1450,7 @@ var
   Present: Boolean;
   ElObj: TJSONObject;
   Waited: Integer;
+  LastAwtProbeTick: Int64;
 begin
   ResolveHwnd(HW);
   NameS := AStrOrNil('name', HasName);
@@ -1461,6 +1462,7 @@ begin
   if PollMs > 5000 then PollMs := 5000;
   WantGone := ABool('until_gone');
   Deadline := Int64(GetTickCount64) + TimeoutMs;
+  LastAwtProbeTick := 0;
   while True do
   begin
     HitIdx := -1;
@@ -1477,9 +1479,13 @@ begin
       end;
     end;
     Present := HitIdx >= 0;
-    // AWT probe when JAB missed (only when a name was given, as in C#)
-    if (not Present) and HasName then
+    // AWT probe when JAB missed (only when a name was given, as in C#),
+    // throttled: each probe spawns an attach process, so at most one
+    // every 2 s instead of every poll tick.
+    if (not Present) and HasName and
+       (Int64(GetTickCount64) - LastAwtProbeTick >= 2000) then
     begin
+      LastAwtProbeTick := Int64(GetTickCount64);
       try
         if AwtFind(HW, PidOfWindow(HW), NameS, '', '', True, False, False,
             1, False, 0, 0, AwtNodes) and (Length(AwtNodes) > 0) then
