@@ -14,7 +14,8 @@ file build/rc-agent-pascal.exe # PE32+ x86-64, ~1.3 MB
 
 Requiere Free Pascal 3.2.2 con units `win64` (`fp-units-win-*` en Debian)
 y, para embeber el helper Java, `windres` de mingw-w64. La versión se lee
-de `../shared/version.ts` (misma fuente que el agente .NET). El jar del
+de `../shared/version.ts` (misma fuente que el agente .NET), también
+como recurso `VS_VERSIONINFO` del binario. El jar del
 helper AWT (`McpAwtAgent`) se incrusta como recurso RCDATA desde
 `../agent-dotnet/java-helper/build/mcp-awt-helper.jar`; si no está, el
 agente busca `mcp-awt-helper.jar` junto al exe en runtime.
@@ -49,6 +50,29 @@ registra el autostart propio `mcp-remote-control-pascal` y arranca el
 agente con tray+watchdog. El nombre sale de `%MRC_PASCAL_NAME%` o del
 `COMPUTERNAME`.
 
+## OTA (actualizaciones automáticas)
+
+El hello anuncia `build: "pascal"` y el hub responde solo con el canal
+`pascal*` del welcome (`pascalLatestVersion`, `pascalBinaryUnc`,
+`pascalBinaryUrl`, `pascalBinarySha256`) — los agentes .NET nunca lo ven
+(ni viceversa), así que cada flota se actualiza desde su fuente:
+
+- La imagen Docker compila este agente (etapa `pascal-builder`, FPC
+  cross win64) y el hub lo sirve en `/agent/pascal.exe`
+  (`MRC_AGENT_PASCAL_PATH`), con el sha256 calculado del fichero servido.
+  Alternativas por entorno: `MRC_AGENT_PASCAL_BINARY_UNC` (share SMB,
+  preferido si está publicado) y `MRC_AGENT_PASCAL_BINARY_URL`.
+- Al recibir un welcome con versión mayor, el agente descarga/copia el
+  binario a `%LOCALAPPDATA%\mrc-remote-control-pascal\*.new.exe`,
+  verifica el sha256 publicado (si hay) y la versión estampada en el
+  recurso `VS_VERSIONINFO` del binario (que `build.sh` genera desde la
+  misma versión), y aplica con el restart habitual (swap + relaunch).
+- Guarda anti-bucle: máx. 3 intentos por versión objetivo
+  (`auto-update-attempts.json` en LocalDir). Desactivable con
+  `--no-auto-update` (o `MRC_NO_AUTO_UPDATE=1`).
+- Verificado en vivo: una instancia `0.0.1` en PERSONAL se actualizó a
+  `1.0.89` desde el endpoint del hub conservando su agentId.
+
 ## Cobertura funcional frente al agente .NET
 
 Implementado: exec (con Job Object kill-tree), fs.*, info, ps.*,
@@ -64,8 +88,9 @@ diálogo de ajustes Win32, watchdog `--watchdog`, DPAPI, primer arranque.
 Limitaciones conocidas frente al .NET:
 - Solo `ws://` (sin TLS): `wss://` devuelve error claro. El hub en LAN
   usa `ws://`; para `wss` haría falta cargar OpenSSL.
-- Sin auto-update OTA: el hub publica binarios .NET en `latest.exe`;
-  este agente ignora los campos OTA del welcome a propósito.
+- OTA solo por HTTP plano (o UNC): si el servidor es `wss://` o la URL
+  del binario es `https://`, el fallback HTTP no aplica (sin cliente
+  TLS); la ruta UNC sí funciona.
 - JAB solo en el build win64 (la DLL es `WindowsAccessBridge-64.dll`);
   el build win32 sigue teniendo UIA y el árbol AWT.
 - `ps.list` sin WMI: `user` va null (igual que la ruta WMI del .NET) y
