@@ -108,12 +108,28 @@ function SpoolSetJob(hPrinter: THandle; jobId, level: DWORD; info: Pointer;
   command: DWORD): BOOL;
   stdcall; external 'winspool.drv' name 'SetJobW';
 
+function W2A1252(const WS: WideString): String;
+var
+  Need: Integer;
+begin
+  Result := '';
+  if WS = '' then Exit;
+  { Explicit 1252, not CP_ACP (0): on machines with the UTF-8 system
+    codepage enabled CP_ACP is 65001 and WideToAcp would return UTF-8
+    bytes that JsonSerialize (CP1252 -> UTF-8) then double-encodes. }
+  Need := WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS), nil, 0, nil, nil);
+  if Need <= 0 then Exit;
+  SetLength(Result, Need);
+  WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS),
+    PAnsiChar(Result), Need, nil, nil);
+end;
+
 function W2A(P: PWideChar): String;
 begin
   if P = nil then
     Result := ''
   else
-    Result := WideToAcp(WideString(P));
+    Result := W2A1252(WideString(P));
 end;
 
 function SpoolFail(const Step: String): String;
@@ -287,19 +303,33 @@ begin
           Outc := OutcomeFail(SpoolFail('EnumJobs'));
           Exit;
         end;
+        LogWarn('printers.jobs diag',
+          '{"stage":"fetched","returned":' + IntToStr(Integer(Returned)) + '}');
         Jobs := PJobInfo1WArray(Buf);
         for I := 0 to Integer(Returned) - 1 do
         begin
-          Entry := TJSONObject.Create;
-          Entry.Elements['jobId'] := TJSONInt64Number.Create(Jobs^[I].JobId);
-          Entry.Elements['document'] := TJSONString.Create(W2A(Jobs^[I].pDocument));
-          Entry.Elements['user'] := TJSONString.Create(W2A(Jobs^[I].pUserName));
-          Entry.Elements['machine'] := TJSONString.Create(W2A(Jobs^[I].pMachineName));
-          Entry.Elements['status'] := TJSONInt64Number.Create(Jobs^[I].Status);
-          Entry.Elements['statusText'] := TJSONString.Create(W2A(Jobs^[I].pStatusText));
-          Entry.Elements['totalPages'] := TJSONInt64Number.Create(Jobs^[I].TotalPages);
-          Entry.Elements['position'] := TJSONInt64Number.Create(Jobs^[I].Position);
-          Arr.Add(Entry);
+          Entry := nil;
+          try
+            Entry := TJSONObject.Create;
+            Entry.Elements['jobId'] := TJSONInt64Number.Create(Jobs^[I].JobId);
+            Entry.Elements['document'] := TJSONString.Create(W2A(Jobs^[I].pDocument));
+            Entry.Elements['user'] := TJSONString.Create(W2A(Jobs^[I].pUserName));
+            Entry.Elements['machine'] := TJSONString.Create(W2A(Jobs^[I].pMachineName));
+            Entry.Elements['status'] := TJSONInt64Number.Create(Jobs^[I].Status);
+            Entry.Elements['statusText'] := TJSONString.Create(W2A(Jobs^[I].pStatusText));
+            Entry.Elements['totalPages'] := TJSONInt64Number.Create(Jobs^[I].TotalPages);
+            Entry.Elements['position'] := TJSONInt64Number.Create(Jobs^[I].Position);
+            Arr.Add(Entry);
+            Entry := nil;
+          except
+            on E: Exception do
+            begin
+              LogWarn('printers.jobs entry failed',
+                '{"index":' + IntToStr(I) + ',"error":"' +
+                JsonEscape(E.Message) + '"}');
+              if Entry <> nil then Entry.Free;
+            end;
+          end;
         end;
       finally
         FreeMem(Buf);
@@ -555,7 +585,9 @@ begin
     if RegQueryValueExW(hKey, PWideChar(WideString(Name)), nil, Typ,
       Buf, Size) <> 0 then Exit;
     SetString(WStr, Buf, Size div 2);
-    Result := WideToAcp(WStr);
+    while (Length(WStr) > 0) and (WStr[Length(WStr)] = #0) do
+      SetLength(WStr, Length(WStr) - 1);
+    Result := W2A1252(WStr);
   finally
     FreeMem(Buf);
   end;
