@@ -1,0 +1,6 @@
+build/
+src/*.ppu
+src/*.o
+src/helper.res
+src/uVersion.inc
+src/*.a
