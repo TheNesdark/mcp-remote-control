@@ -774,10 +774,14 @@ var
 begin
   Result := '';
   if WS = '' then Exit;
-  Need := WideCharToMultiByte(0, 0, PWideChar(WS), Length(WS), nil, 0, nil, nil);
+  { Explicit 1252, not CP_ACP (0): on machines with the UTF-8 system
+    codepage enabled, CP_ACP is 65001 and the internal CP1252 contract
+    of this codebase (JsonSerialize, TJSONString creation from Ansi)
+    breaks into mojibake. }
+  Need := WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS), nil, 0, nil, nil);
   if Need <= 0 then Exit;
   SetLength(Result, Need);
-  WideCharToMultiByte(0, 0, PWideChar(WS), Length(WS), PAnsiChar(Result), Need, nil, nil);
+  WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS), PAnsiChar(Result), Need, nil, nil);
 end;
 
 function AcpToWide(const S: RawByteString): WideString;
@@ -786,10 +790,10 @@ var
 begin
   Result := '';
   if S = '' then Exit;
-  Need := MultiByteToWideChar(0, 0, PAnsiChar(S), Length(S), nil, 0);
+  Need := MultiByteToWideChar(1252, 0, PAnsiChar(S), Length(S), nil, 0);
   if Need <= 0 then Exit;
   SetLength(Result, Need);
-  MultiByteToWideChar(0, 0, PAnsiChar(S), Length(S), PWideChar(Result), Need);
+  MultiByteToWideChar(1252, 0, PAnsiChar(S), Length(S), PWideChar(Result), Need);
 end;
 
 function UnixMsFromFileTime(const Path: String): Int64;

@@ -101,6 +101,10 @@ var
   Msg: TMsg;
   Line: String;
 begin
+  { Internal strings are CP1252 by contract (see uJx): pin the FPC
+    default codepage to 1252 so AnsiString conversions behave the same
+    on machines with the UTF-8 system codepage enabled. }
+  SetMultiByteConversionCodePage(1252);
   Args := BuildArgsFromCmdLine;
 
   LogSetLevel(FirstNonEmptyStr([Args.Get('log-level'),
