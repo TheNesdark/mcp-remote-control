@@ -5,8 +5,10 @@ REM ---------------------------------------------------------------
 REM  rc-agent-pascal - instalador (Free Pascal, convive con el .NET)
 REM
 REM  Deja el agente en %LOCALAPPDATA%\mrc-remote-control-pascal
-REM  con autoinicio propio (HKCU\...\Run "mcp-remote-control-pascal"),
-REM  tray y watchdog activos. No toca el agente .NET
+REM  con autoinicio propio (acceso directo en Startup "mrc-pascal.lnk";
+REM  el valor Run de HKCU con la linea larga no arranca en el logon de
+REM  Windows 7, verificado con reinicios reales), tray y watchdog
+REM  activos. No toca el agente .NET
 REM  (mrc-remote-control): carpeta, config, autostart y mutex propios.
 REM
 REM  El binario se toma, en este orden:
@@ -104,9 +106,13 @@ if exist "%CFG%" (
 )
 set "AGENTARGS=!AGENTARGS! --config "%CFG%" --log-file "%LOG%""
 
-set "RUNCMD="%EXE%" !AGENTARGS!"
-reg add "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "mcp-remote-control-pascal" /t REG_SZ /d "!RUNCMD!" /f >nul 2>&1
-if errorlevel 1 (
+REM Autoinicio via acceso directo en Startup (no HKCU Run: esa linea,
+REM de mas de 300 caracteres con rutas entrecomilladas, no llega a
+REM ejecutarse en el logon de Windows 7; el .lnk guarda destino y
+REM argumentos por separado y si arranca, probado con reinicio).
+powershell -NoProfile -Command "$ws=New-Object -ComObject WScript.Shell; $s=$ws.CreateShortcut('%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\mrc-pascal.lnk'); $s.TargetPath='!EXE!'; $s.Arguments='!AGENTARGS!'; $s.WorkingDirectory='!DIR!'; $s.Save()" >nul 2>&1
+reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v "mcp-remote-control-pascal" /f >nul 2>&1
+if not exist "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\mrc-pascal.lnk" (
   echo        AVISO: no se pudo registrar el autoinicio.
 ) else (
   echo        Hecho: arrancara solo al iniciar sesion.
