@@ -14,7 +14,7 @@ procedure PsKillJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 implementation
 
 uses
-  Windows, jwatlhelp32, Math, uJx, uProc;
+  Windows, jwatlhelp32, Math, uJx, uProc, uLog;
 
 type
   TProcRec = record
@@ -92,6 +92,7 @@ var
   Buf: PWideChar;
 begin
   Result := '';
+  try
   if PsNtQueryInfoProcess(H, 0, @PBI, SizeOf(PBI)) <> 0 then Exit;
   if PBI.PebBaseAddress = nil then Exit;
   if SizeOf(Pointer) = 8 then
@@ -120,6 +121,14 @@ begin
     Result := UTF8Encode(WStr);
   finally
     FreeMem(Buf);
+  end;
+  except
+    on E: Exception do
+    begin
+      LogDebug('ps: commandline enrich failed',
+        '{"error":"' + JsonEscape(E.Message) + '"}');
+      Result := '';
+    end;
   end;
 end;
 
@@ -152,6 +161,7 @@ var
 begin
   Result := '';
   Tok := 0;
+  try
   if not PsOpenProcessToken(H, TOKEN_QUERY, Tok) then Exit;
   try
     Needed := 0;
@@ -187,6 +197,14 @@ begin
     end;
   finally
     CloseHandle(Tok);
+  end;
+  except
+    on E: Exception do
+    begin
+      LogDebug('ps: user enrich failed',
+        '{"error":"' + JsonEscape(E.Message) + '"}');
+      Result := '';
+    end;
   end;
 end;
 
