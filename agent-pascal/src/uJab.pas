@@ -113,6 +113,7 @@ var
   FMessage: Pointer;
   FBusy: Integer;
   FAtRun: Boolean;
+  FWantBroadcast: Integer;
   FDirectChildren: Boolean = True;
   FDisabled: Boolean = False;
   FHostile: TStringList; // process name -> tick until
@@ -492,8 +493,17 @@ begin
     try
       if AtomicBusy = 0 then
       begin
-        if Assigned(FnWindowsRun) then FnWindowsRun;
-        PumpFor(1000);
+        { Windows_run() leaks a Section handle per broadcast inside the
+          JAB DLL, so only broadcast while JabConnect is trying to
+          connect; once the JVM answers, the shared-memory link needs
+          no rebroadcast (the pump below keeps messages flowing). }
+        if (FWantBroadcast <> 0) and Assigned(FnWindowsRun) then
+        begin
+          FnWindowsRun;
+          PumpFor(500);
+        end
+        else
+          PumpFor(50);
       end
       else
         PumpFor(50);
@@ -566,6 +576,7 @@ begin
   if not EnsureLoaded(WHandle) then Exit;
   if (not Assigned(FnIsJavaWindow)) then Exit(False);
   if FnIsJavaWindow(HWND(WHandle)) then Exit(True);
+  InterlockedExchange(FWantBroadcast, 1);
   for Attempt := 0 to 7 do
   begin
     for WaitI := 0 to 4 do
@@ -575,10 +586,12 @@ begin
       begin
         LogInfo('jab: connected to the Java application',
           '{"hwnd":' + IntToStr(WHandle) + '}');
+        InterlockedExchange(FWantBroadcast, 0);
         Exit(True);
       end;
     end;
   end;
+  InterlockedExchange(FWantBroadcast, 0);
   LogInfo('jab: the Java application did not answer the bridge handshake',
     '{"hwnd":' + IntToStr(WHandle) + '}');
 end;

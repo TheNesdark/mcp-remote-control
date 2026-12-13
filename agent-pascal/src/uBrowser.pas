@@ -336,7 +336,8 @@ end;
 constructor TCdpReaderThread.Create(C: TCdpClient);
 begin
   inherited Create(True);
-  FreeOnTerminate := True;
+  { FreeOnTerminate stays False: TCdpClient.Destroy WaitFor+Free owns the
+    thread lifetime (auto-free raced the destructor's WaitFor). }
   FClient := C;
   Start;
 end;
@@ -522,6 +523,14 @@ begin
     Left := TimeoutMs - Integer(Int64(GetTickCount64) - StartTick);
     if Left <= 0 then
     begin
+      EnterCriticalSection(FLock);
+      try
+        FWaiters.Delete(FWaiters.IndexOf(IntToStr(Id)));
+      finally
+        LeaveCriticalSection(FLock);
+      end;
+      CloseHandle(W.Event);
+      W.Free;
       if SessionId <> '' then
         raise Exception.Create('CDP ' + Method + ' timed out after ' +
           IntToStr(TimeoutMs) + 'ms (a pending ''Allow debugging?'' prompt blocks this tab)')
