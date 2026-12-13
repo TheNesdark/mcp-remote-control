@@ -89,6 +89,7 @@ var
     Buffer: PWideChar;
   end;
   WStr: WideString;
+  Buf: PWideChar;
 begin
   Result := '';
   if PsNtQueryInfoProcess(H, 0, @PBI, SizeOf(PBI)) <> 0 then Exit;
@@ -109,8 +110,17 @@ begin
   if not PsReadProcessMemory(H, Pointer(ParamsBase), @UStr,
     SizeOf(UStr)) then Exit;
   if (UStr.Length = 0) or (UStr.Length > 32766) or (UStr.Buffer = nil) then Exit;
-  SetString(WStr, UStr.Buffer, UStr.Length div 2);
-  Result := UTF8Encode(WStr);
+  if (UStr.Length mod 2) <> 0 then Exit;
+  { Copy via ReadProcessMemory into a local buffer first: SetString on
+    the remote pointer faults the whole job when the address is bad. }
+  GetMem(Buf, UStr.Length);
+  try
+    if not PsReadProcessMemory(H, UStr.Buffer, Buf, UStr.Length) then Exit;
+    SetString(WStr, Buf, UStr.Length div 2);
+    Result := UTF8Encode(WStr);
+  finally
+    FreeMem(Buf);
+  end;
 end;
 
 function PsOpenProcessToken(hProcess: THandle; access: DWORD;
@@ -260,9 +270,17 @@ begin
           Result[Idx].Command := UTF8Encode(WideString(Copy(Buf, 0, Sz)))
         else
           Result[Idx].Command := Result[Idx].Name;
-        CmdLine := GetCommandLineOfProcess(H);
+        try
+          CmdLine := GetCommandLineOfProcess(H);
+        except
+          CmdLine := '';
+        end;
         if CmdLine <> '' then Result[Idx].Command := CmdLine;
-        Result[Idx].User := GetUserOfProcess(H);
+        try
+          Result[Idx].User := GetUserOfProcess(H);
+        except
+          Result[Idx].User := '';
+        end;
       finally
         CloseHandle(H);
       end;
