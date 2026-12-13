@@ -673,7 +673,8 @@ begin
         UTF8Encode(LowerCase(Items[I].Version));
       if Seen.IndexOf(Key) >= 0 then Continue;
       Seen.Add(Key);
-      if (Filter <> '') and (Pos(FilterW, LowerCase(Items[I].Name)) = 0) then Continue;
+      if (Filter <> '') and (Pos(UnicodeString(FilterW),
+        UnicodeString(LowerCase(Items[I].Name))) = 0) then Continue;
       SetLength(Filtered, Length(Filtered) + 1);
       Filtered[High(Filtered)] := Items[I];
     end;
