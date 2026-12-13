@@ -179,7 +179,18 @@ export interface HubOptions {
   /** Max accepted jobs per agent in a rolling 60s window (rate_limited above). */
   maxJobsPerMinute: number;
   /** Auto-update: newest published agent build (announced in `welcome`). */
-  update?: { latestVersion?: string; binaryUrl?: string; binaryUnc?: string; binarySha256?: string };
+  update?: {
+    latestVersion?: string;
+    binaryUrl?: string;
+    binaryUnc?: string;
+    binarySha256?: string;
+    binaryUrlLegacy?: string;
+    binaryUncLegacy?: string;
+    binarySha256Legacy?: string;
+    binaryUrlLegacyX86?: string;
+    binaryUncLegacyX86?: string;
+    binarySha256LegacyX86?: string;
+  };
   /** Finished async jobs kept for agent_jobs status/list (default 100). */
   maxRetainedJobs?: number;
   /** How long a finished async job stays queryable (default 30 min). */
@@ -463,6 +474,21 @@ export class Hub {
         ? { agentBinaryUnc: this.opts.update.binaryUnc.replace("{version}", this.opts.update.latestVersion ?? "") }
         : {}),
       ...(this.opts.update?.binarySha256 ? { agentBinarySha256: this.opts.update.binarySha256 } : {}),
+      // Legacy agents (Windows 7/8/8.1, net6) ignore the net8 binary above and
+      // update only from their own advertised source.
+      ...(this.opts.update?.binaryUrlLegacy ? { agentBinaryUrlLegacy: this.opts.update.binaryUrlLegacy } : {}),
+      ...(this.opts.update?.binaryUncLegacy
+        ? { agentBinaryUncLegacy: this.opts.update.binaryUncLegacy.replace("{version}", this.opts.update.latestVersion ?? "") }
+        : {}),
+      ...(this.opts.update?.binarySha256Legacy ? { agentBinarySha256Legacy: this.opts.update.binarySha256Legacy } : {}),
+      // 32-bit legacy Windows: the x64 exe cannot start there.
+      ...(this.opts.update?.binaryUrlLegacyX86 ? { agentBinaryUrlLegacyX86: this.opts.update.binaryUrlLegacyX86 } : {}),
+      ...(this.opts.update?.binaryUncLegacyX86
+        ? { agentBinaryUncLegacyX86: this.opts.update.binaryUncLegacyX86.replace("{version}", this.opts.update.latestVersion ?? "") }
+        : {}),
+      ...(this.opts.update?.binarySha256LegacyX86
+        ? { agentBinarySha256LegacyX86: this.opts.update.binarySha256LegacyX86 }
+        : {}),
     });
     this.opts.registry.touch(record.agentId, {
       name: hello.name,

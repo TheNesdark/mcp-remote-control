@@ -149,7 +149,7 @@ public static class Fs
     {
         await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         // ComputeHashAsync instead of SHA256.HashDataAsync: the latter is .NET 7+,
-        // and the Windows 7 build still targets net6.0.
+        // and the legacy build (Windows 7/8/8.1) still targets net6.0.
         using var sha = SHA256.Create();
         var hash = await sha.ComputeHashAsync(stream, ct).ConfigureAwait(false);
         return Convert.ToHexString(hash).ToLowerInvariant();

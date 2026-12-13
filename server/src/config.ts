@@ -60,6 +60,17 @@ export interface ServerConfig {
   agentBinarySha256: string;
   /** Auto-update: local file served at /agent/latest.exe (empty = not served). */
   agentBinaryPath: string;
+  /** Legacy (Windows 7/8/8.1) auto-update: binary URL, UNC path and sha256. */
+  agentBinaryUrlLegacy: string;
+  agentBinaryUncLegacy: string;
+  agentBinarySha256Legacy: string;
+  /** Legacy auto-update: local file served at /agent/legacy.exe (empty = not served). */
+  agentBinaryPathLegacy: string;
+  /** Same for 32-bit Windows: served at /agent/legacy-x86.exe. */
+  agentBinaryUrlLegacyX86: string;
+  agentBinaryUncLegacyX86: string;
+  agentBinarySha256LegacyX86: string;
+  agentBinaryPathLegacyX86: string;
   /** TLS material for both faces (MRC_TLS_CERT/MRC_TLS_KEY); ws://+http:// when unset. */
   tlsCertPath: string;
   tlsKeyPath: string;
@@ -89,16 +100,22 @@ function portOrZero(raw: string | undefined, name: string, fallback: number): nu
 }
 
 /**
- * Where the Docker image puts the agent build; absent in dev checkouts, where
- * OTA stays off unless MRC_AGENT_BINARY_PATH points at a binary.
+ * File inside the image layout (`<dataDir>/../../agent/<name>`), or "" in dev
+ * checkouts, where OTA stays off unless the matching MRC_AGENT_BINARY_PATH
+ * points at a binary.
  */
-function defaultAgentBinaryPath(dataDir: string): string {
-  const candidate = join(dataDir, "..", "..", "agent", "rc-agent.exe");
+function existingAgentBinary(dataDir: string, name: string): string {
+  const candidate = join(dataDir, "..", "..", "agent", name);
   try {
     return statSync(candidate).isFile() ? candidate : "";
   } catch {
     return "";
   }
+}
+
+/** The net8 build the Docker image ships. */
+function defaultAgentBinaryPath(dataDir: string): string {
+  return existingAgentBinary(dataDir, "rc-agent.exe");
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): ServerConfig {
@@ -143,6 +160,19 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     // Default to the build shipped in the image (see Dockerfile), so a deploy
     // publishes the agent automatically without any environment variable.
     agentBinaryPath: env.MRC_AGENT_BINARY_PATH?.trim() || defaultAgentBinaryPath(dataDir),
+    // The Dockerfile also compiles the legacy build (net6) and drops it next
+    // to the net8 one, so it is served over HTTP by default; the UNC/URL vars
+    // remain as an override or as a fallback for machines without HTTP.
+    agentBinaryUrlLegacy: env.MRC_AGENT_BINARY_URL_LEGACY?.trim() ?? "",
+    agentBinaryUncLegacy: env.MRC_AGENT_BINARY_UNC_LEGACY?.trim() ?? "",
+    agentBinarySha256Legacy: env.MRC_AGENT_BINARY_SHA256_LEGACY?.trim().toLowerCase() ?? "",
+    agentBinaryPathLegacy:
+      env.MRC_AGENT_BINARY_PATH_LEGACY?.trim() || existingAgentBinary(dataDir, "rc-agent-win7-x64.exe"),
+    agentBinaryUrlLegacyX86: env.MRC_AGENT_BINARY_URL_LEGACY_X86?.trim() ?? "",
+    agentBinaryUncLegacyX86: env.MRC_AGENT_BINARY_UNC_LEGACY_X86?.trim() ?? "",
+    agentBinarySha256LegacyX86: env.MRC_AGENT_BINARY_SHA256_LEGACY_X86?.trim().toLowerCase() ?? "",
+    agentBinaryPathLegacyX86:
+      env.MRC_AGENT_BINARY_PATH_LEGACY_X86?.trim() || existingAgentBinary(dataDir, "rc-agent-win7-x86.exe"),
     tlsCertPath: env.MRC_TLS_CERT?.trim() ?? "",
     tlsKeyPath: env.MRC_TLS_KEY?.trim() ?? "",
     logLevel,

@@ -1,8 +1,8 @@
 #if !NET7_0_OR_GREATER
 // `required` members are a C# 11 feature, but the attributes that back them
-// ship with .NET 7. The Windows 7 build targets net6.0-windows, so the
-// compiler needs these declarations to accept the same sources. On net8 this
-// whole file is compiled out.
+// ship with .NET 7. The legacy build (Windows 7/8/8.1) targets
+// net6.0-windows, so the compiler needs these declarations to accept the same
+// sources. On net8 this whole file is compiled out.
 
 using System;
 

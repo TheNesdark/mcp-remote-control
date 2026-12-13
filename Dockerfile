@@ -17,9 +17,9 @@
 # separada (cross-compile para win-x64 con EnableWindowsTargeting) y se
 # deja en /app/agent/rc-agent.exe. El hub lo sirve por HTTP en
 # /agent/latest.exe (MRC_AGENT_BINARY_PATH) y los agentes lo descargan
-# automaticamente al conectarse (OTA). Las builds para Windows 7 (net6,
-# x64/x86) no se generan aqui: siguen publicandose en la share SMB y se
-# instalan a mano en esos equipos (ver docs/OPERATIONS.md).
+# automaticamente al conectarse (OTA). Las builds legacy para Windows 7 SP1 /
+# 8 / 8.1 (net6, x64/x86) se compilan en la misma etapa y el hub las sirve en
+# /agent/legacy.exe y /agent/legacy-x86.exe (ver docs/OPERATIONS.md).
 
 # ---------------------------------------------------------------------------
 # 0a) helper Java del agente (lectura del árbol AWT de apps Swing)
@@ -34,7 +34,7 @@ RUN javac --release 8 -cp java-helper/lib/asm-9.7.jar -d build/classes java-help
  && mkdir -p /out && cp build/mcp-awt-helper.jar /out/mcp-awt-helper.jar
 
 # ---------------------------------------------------------------------------
-# 0) agente Windows (.NET 8, self-contained para win-x64)
+# 0) agente Windows: net8 win-x64 + legacy net6 win-x64/x86 (self-contained)
 # ---------------------------------------------------------------------------
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS agent-builder
 WORKDIR /src
@@ -51,6 +51,18 @@ RUN dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
       -p:IncludeNativeLibrariesForSelfExtract=true \
       -p:RequireJavaHelper=true \
       -o /out -v q --nologo
+# Legacy build (net6) para Windows 7 SP1 / 8 / 8.1, x64 y x86: esos equipos no
+# pueden ejecutar el binario net8. Mismas fuentes, target framework anterior.
+RUN dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
+      -p:EnableWindowsTargeting=true -p:LegacyWindows=true \
+      -p:IncludeNativeLibrariesForSelfExtract=true \
+      -p:RequireJavaHelper=true \
+      -o /out/legacy-x64 -v q --nologo
+RUN dotnet publish agent-dotnet -c Release -r win-x86 --self-contained true \
+      -p:EnableWindowsTargeting=true -p:LegacyWindows=true \
+      -p:IncludeNativeLibrariesForSelfExtract=true \
+      -p:RequireJavaHelper=true \
+      -o /out/legacy-x86 -v q --nologo
 
 # ---------------------------------------------------------------------------
 # 1) dependencias (capa cacheable: solo se invalida si cambian los manifests)
@@ -79,14 +91,20 @@ ENV NODE_ENV=production \
     MRC_MCP_HTTP_PORT=8788 \
     MRC_DATA_DIR=/app/server/data \
     MRC_LOG_LEVEL=info \
-    MRC_AGENT_BINARY_PATH=/app/agent/rc-agent.exe
+    MRC_AGENT_BINARY_PATH=/app/agent/rc-agent.exe \
+    MRC_AGENT_BINARY_PATH_LEGACY=/app/agent/rc-agent-win7-x64.exe \
+    MRC_AGENT_BINARY_PATH_LEGACY_X86=/app/agent/rc-agent-win7-x86.exe
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.json ./
 COPY shared ./shared
 COPY server ./server
-# Binario del agente (build cross-compilado en la etapa agent-builder).
+# Binarios del agente (build cross-compilado en la etapa agent-builder):
+# net8 para Win10/11 y legacy net6 para Win7/8/8.1 (x64 y x86), servidos en
+# /agent/latest.exe, /agent/legacy.exe y /agent/legacy-x86.exe.
 COPY --from=agent-builder /out/rc-agent.exe /app/agent/rc-agent.exe
+COPY --from=agent-builder /out/legacy-x64/rc-agent.exe /app/agent/rc-agent-win7-x64.exe
+COPY --from=agent-builder /out/legacy-x86/rc-agent.exe /app/agent/rc-agent-win7-x86.exe
 
 # Usuario sin privilegios; el directorio de datos es el único escribible.
 # /app/agent queda para el binario OTA si se monta o copia (opcional).

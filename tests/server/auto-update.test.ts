@@ -111,3 +111,58 @@ test("no UNC is advertised when MRC_AGENT_BINARY_UNC is unset", async () => {
   const welcome = await agent.start();
   expect(welcome.agentBinaryUnc).toBeUndefined();
 });
+
+test("welcome advertises the legacy source apart from the net8 binary", async () => {
+  dir = mkdtempSync(join(tmpdir(), "mrc-au-legacy-"));
+  const binary = join(dir, "rc-agent-win7-x64.exe");
+  const binaryX86 = join(dir, "rc-agent-win7-x86.exe");
+  await Bun.write(binary, "fake-legacy-binary");
+  await Bun.write(binaryX86, "fake-legacy-x86-binary");
+  await Bun.write(join(dir, "rc-agent.exe"), "fake-net8-binary");
+
+  startWith({
+    agentLatestVersion: "1.0.9",
+    agentBinaryPath: join(dir, "rc-agent.exe"),
+    agentBinaryUncLegacy: "\\\\192.168.1.191\\Hermes\\rc-agent-win7-x64.exe",
+    agentBinaryPathLegacy: binary,
+    agentBinaryPathLegacyX86: binaryX86,
+  });
+
+  agent = new FakeAgent({ url: service!.wsUrl, token: TOKEN, name: "AU-7", onLog: () => {} });
+  const welcome = await agent.start();
+  // net8 source stays as usual...
+  expect(welcome.agentBinaryUrl).toBe("/agent/latest.exe");
+  // ...and the legacy build has its own URL, UNC and hash.
+  expect(welcome.agentBinaryUrlLegacy).toBe("/agent/legacy.exe");
+  expect(welcome.agentBinaryUncLegacy).toBe("\\\\192.168.1.191\\Hermes\\rc-agent-win7-x64.exe");
+  expect(welcome.agentBinarySha256Legacy).toBe(
+    createHash("sha256").update("fake-legacy-binary").digest("hex"),
+  );
+  expect(welcome.agentBinaryUrlLegacyX86).toBe("/agent/legacy-x86.exe");
+  expect(welcome.agentBinarySha256LegacyX86).toBe(
+    createHash("sha256").update("fake-legacy-x86-binary").digest("hex"),
+  );
+
+  const res = await fetch(`http://127.0.0.1:${service!.port}/agent/legacy.exe`);
+  expect(res.status).toBe(200);
+  expect(await res.text()).toBe("fake-legacy-binary");
+  const resX86 = await fetch(`http://127.0.0.1:${service!.port}/agent/legacy-x86.exe`);
+  expect(resX86.status).toBe(200);
+  expect(await resX86.text()).toBe("fake-legacy-x86-binary");
+});
+
+test("the legacy endpoint 404s when no legacy build is configured", async () => {
+  const svc = startWith({});
+  const res = await fetch(`http://127.0.0.1:${svc.port}/agent/legacy.exe`);
+  expect(res.status).toBe(404);
+});
+
+test("a {version} placeholder in the legacy UNC is filled with the announced version", async () => {
+  const svc = startWith({
+    agentLatestVersion: "1.0.9",
+    agentBinaryUncLegacy: "\\\\192.168.1.191\\Hermes\\rc-agent-{version}-win7.exe",
+  });
+  agent = new FakeAgent({ url: svc.wsUrl, token: TOKEN, name: "AU-8", onLog: () => {} });
+  const welcome = await agent.start();
+  expect(welcome.agentBinaryUncLegacy).toBe("\\\\192.168.1.191\\Hermes\\rc-agent-1.0.9-win7.exe");
+});

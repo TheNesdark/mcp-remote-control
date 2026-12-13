@@ -60,6 +60,15 @@ public sealed class WelcomeMsg
     /// <summary>Windows UNC path to copy the build from (same-LAN agents).</summary>
     public string? AgentBinaryUnc { get; set; }
     public string? AgentBinarySha256 { get; set; }
+    // Legacy build (Windows 7/8/8.1, net6): the net8 fields above would leave
+    // the machine without a working agent, so it updates only from these.
+    public string? AgentBinaryUrlLegacy { get; set; }
+    public string? AgentBinaryUncLegacy { get; set; }
+    public string? AgentBinarySha256Legacy { get; set; }
+    // 32-bit Windows cannot start the x64 exe: it gets its own triple.
+    public string? AgentBinaryUrlLegacyX86 { get; set; }
+    public string? AgentBinaryUncLegacyX86 { get; set; }
+    public string? AgentBinarySha256LegacyX86 { get; set; }
 }
 
 public sealed class JobRequestMsg

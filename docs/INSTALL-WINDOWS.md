@@ -14,7 +14,8 @@ recording. There is no separate sidecar to compile on the target.
 
 ## Requirements
 
-- Windows 10/11 (x64).
+- Windows 10/11 (x64). For Windows 7 SP1 / 8 / 8.1 use the legacy build (see
+  "Legacy Windows" below).
 - Network reachability to the central server on the LAN
   (e.g. `ws://192.168.1.50:8787` — see `docs/OPERATIONS.md` for the server
   side: static IP, firewall, systemd).
@@ -48,6 +49,25 @@ a machine can install itself from `\\<server>\Hermes`:
    - waits 10 s and, if the process died, prints the tail of the log.
 
 Set `SH`, `NAME`, `SERVER` and `TOKEN` at the top of the `.bat` for your LAN.
+
+## Legacy Windows (7 SP1 / 8 / 8.1)
+
+.NET 8 does not run there, so the hub also serves the net6 build over the
+same HTTP face:
+
+- `http://<server>:8787/agent/legacy.exe` — 64-bit Windows (the usual case)
+- `http://<server>:8787/agent/legacy-x86.exe` — 32-bit Windows
+
+Download the one matching the machine, copy it to
+`%LOCALAPPDATA%\mrc-remote-control\rc-agent.exe`, and run it once with
+`--server ws://<server>:8787 --token <token> --name <name>` (or use the
+first-run dialog); then enable "Start with Windows" from the tray. After the
+first install, auto-update keeps it current over HTTP (the hub advertises a
+separate legacy binary, so it never pulls the net8 one).
+
+Requirements: Windows 7 SP1 + KB2533623 + KB4474419; Windows 8 also needs
+the Universal C Runtime (KB2999226). Windows 8.1 is officially supported by
+.NET 6, Windows 7 SP1 too; Windows 8 (NT 6.2) runs the same build.
 
 ## Manual first run
 

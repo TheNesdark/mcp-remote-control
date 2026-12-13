@@ -29,6 +29,10 @@ function tlsOptions(config: ServerConfig): { cert: string; key: string } | undef
 
 /** Auto-update: path where the hub hands out the published agent binary. */
 export const AGENT_BINARY_PATH = "/agent/latest.exe";
+/** Auto-update: same endpoint for the legacy (Windows 7/8/8.1) build. */
+export const AGENT_LEGACY_BINARY_PATH = "/agent/legacy.exe";
+/** Auto-update: legacy build for 32-bit Windows. */
+export const AGENT_LEGACY_BINARY_PATH_X86 = "/agent/legacy-x86.exe";
 
 export interface Service {  server: Server<WsData>;
   hub: Hub;
@@ -82,6 +86,43 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
     });
   }
 
+  // Legacy build (Windows 7 SP1 / 8 / 8.1, net6): the net8 binary above does
+  // not start there, so it gets its own source and hash under the same rules.
+  // Two architectures: a 32-bit Windows cannot start the x64 exe.
+  const servesLegacyBinary = Boolean(config.agentBinaryPathLegacy);
+  const servesLegacyBinaryX86 = Boolean(config.agentBinaryPathLegacyX86);
+  function legacySha256(path: string, configured: string, arch: string): string {
+    if (!path) {
+      if (configured) {
+        logger.warn(
+          `ignoring MRC_AGENT_BINARY_SHA256_LEGACY${arch === "x86" ? "_X86" : ""}: the hub does not serve that legacy binary, so the hash cannot be verified`,
+          { sha256: configured },
+        );
+      }
+      return "";
+    }
+    if (configured) return configured;
+    try {
+      const buf = readFileSync(path);
+      const sha = createHash("sha256").update(buf).digest("hex");
+      logger.info("computed legacy agent binary sha256 from file", { arch, path, sha256: sha });
+      return sha;
+    } catch (err) {
+      logger.warn("could not read legacy agent binary for sha256", { arch, path, error: String(err) });
+      return "";
+    }
+  }
+  const agentBinarySha256Legacy = legacySha256(
+    config.agentBinaryPathLegacy,
+    config.agentBinarySha256Legacy,
+    "x64",
+  );
+  const agentBinarySha256LegacyX86 = legacySha256(
+    config.agentBinaryPathLegacyX86,
+    config.agentBinarySha256LegacyX86,
+    "x86",
+  );
+
   const hub = new Hub({
     registry,
     audit,
@@ -102,6 +143,16 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
               : {}),
             ...(config.agentBinaryUnc ? { binaryUnc: config.agentBinaryUnc } : {}),
             ...(agentBinarySha256 ? { binarySha256: agentBinarySha256 } : {}),
+            ...(servesLegacyBinary || config.agentBinaryUrlLegacy
+              ? { binaryUrlLegacy: config.agentBinaryUrlLegacy || AGENT_LEGACY_BINARY_PATH }
+              : {}),
+            ...(config.agentBinaryUncLegacy ? { binaryUncLegacy: config.agentBinaryUncLegacy } : {}),
+            ...(agentBinarySha256Legacy ? { binarySha256Legacy: agentBinarySha256Legacy } : {}),
+            ...(servesLegacyBinaryX86 || config.agentBinaryUrlLegacyX86
+              ? { binaryUrlLegacyX86: config.agentBinaryUrlLegacyX86 || AGENT_LEGACY_BINARY_PATH_X86 }
+              : {}),
+            ...(config.agentBinaryUncLegacyX86 ? { binaryUncLegacyX86: config.agentBinaryUncLegacyX86 } : {}),
+            ...(agentBinarySha256LegacyX86 ? { binarySha256LegacyX86: agentBinarySha256LegacyX86 } : {}),
           },
         }
       : {}),
@@ -161,6 +212,24 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
           headers: {
             "content-type": "application/octet-stream",
             "content-disposition": `attachment; filename="${basename(config.agentBinaryPath)}"`,
+          },
+        });
+      }
+      if (url.pathname === AGENT_LEGACY_BINARY_PATH && config.agentBinaryPathLegacy) {
+        const file = Bun.file(config.agentBinaryPathLegacy);
+        return new Response(file, {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename="${basename(config.agentBinaryPathLegacy)}"`,
+          },
+        });
+      }
+      if (url.pathname === AGENT_LEGACY_BINARY_PATH_X86 && config.agentBinaryPathLegacyX86) {
+        const file = Bun.file(config.agentBinaryPathLegacyX86);
+        return new Response(file, {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename="${basename(config.agentBinaryPathLegacyX86)}"`,
           },
         });
       }

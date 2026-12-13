@@ -265,9 +265,13 @@ where the server can serve it, with `MRC_AGENT_BINARY_PATH` pointing at it; the
 SHA256 is **computed at runtime** from that file, so no manual hash is needed.
 Since v1.0.49 the Dockerfile builds the agent (.NET 8, win-x64) in a
 separate stage and the hub serves it at /agent/latest.exe
-(MRC_AGENT_BINARY_PATH=/app/agent/rc-agent.exe). The legacy share-based
-flow (MRC_AGENT_BINARY_UNC, rc-agent-update.exe) stays as a fallback for
-Win7 and for machines that cannot reach the hub's HTTP face.
+(MRC_AGENT_BINARY_PATH=/app/agent/rc-agent.exe). The same stage now builds
+the legacy agents (net6, x64 and x86) and the hub serves them at
+/agent/legacy.exe and /agent/legacy-x86.exe. The share-based flow
+(MRC_AGENT_BINARY_UNC, rc-agent-update.exe) stays as a fallback for machines
+that cannot reach the hub's HTTP face. Legacy Windows machines (7/8/8.1)
+never install the net8 binary: they update only from their own legacy
+source (see "Windows 7 / 8 / 8.1").
 
 Redesplegar the server does **not** touch the agent binaries on the Windows
 machines, so agents pull updates themselves when they reconnect:
@@ -315,15 +319,15 @@ Publishing a new agent version:
 # 1. bump shared/version.ts  (e.g. 1.0.49 -> 1.0.50)
 # 2. commit + push to master
 # 3. scripts/deploy-hub.sh (or application-deploy via Dokploy): the Docker
-#    build compiles agent-dotnet for win-x64 (net8, self-contained) and
-#    serves it at /agent/latest.exe (MRC_AGENT_BINARY_PATH=/app/agent/...).
+#    build compiles agent-dotnet for win-x64 (net8) plus the legacy x64/x86
+#    builds (net6) and the hub serves them at /agent/latest.exe,
+#    /agent/legacy.exe and /agent/legacy-x86.exe.
 # 4. agents pick it up on their next reconnect (no env vars to touch).
 ```
 
-The Docker image now builds the agent itself, so the net8 binary no longer
-needs to be uploaded to the share by hand. `scripts/deploy-hub.sh` only
-publishes the Windows 7 builds (net6, x64/x86) to the share, since those
-cannot be auto-updated and are installed manually.
+The Docker image builds every agent binary itself, so nothing needs to be
+uploaded to the share by hand: net8 and legacy agents all update over HTTP.
+The UNC flow remains available as a fallback (see "Windows 7 / 8 / 8.1").
 
 The agent refuses an update whose version is not exactly the one the hub
 announces, so a share ahead of the hub is not picked up, and a share behind
@@ -473,43 +477,81 @@ The codes are `jvm_died`, `bridge_unavailable`, `bridge_hostile`,
 `element_not_found`, `window_not_found`, `timeout`, `invalid_args`,
 `not_supported` and `internal`.
 
-## Windows 7 (legacy build)
+## Windows 7 / 8 / 8.1 (legacy build)
 
-.NET 8 does not run on Windows 7. The same sources also build against
-`net6.0-windows`, the last runtime that supports Windows 7 SP1: the `Win7`
-MSBuild property switches the target framework and the package versions
-(`FlaUI.UIA3` 4.0, `System.Management` 6.0, `System.Drawing.Common` 6.0), and
-`ApplicationHighDpiMode` drops from `PerMonitorV2` to `SystemAware`. The
-`required` attributes that C# 11 emits are polyfilled in
-`agent-dotnet/src/Net6Polyfills.cs` (compiled out on net8).
+.NET 8 does not run on Windows 7/8/8.1. The same sources also build against
+`net6.0-windows`, the last runtime that supports those systems: the
+`LegacyWindows` MSBuild property (`Win7=true` is kept as an alias) switches
+the target framework and the package versions (`FlaUI.UIA3` 4.0,
+`System.Management` 6.0, `System.Drawing.Common` 6.0), and
+`ApplicationHighDpiMode` drops from `PerMonitorV2` to `SystemAware` (8.1 only
+has PerMonitor v1, which WinForms does not expose). The `required` attributes
+that C# 11 emits are polyfilled in `agent-dotnet/src/Net6Polyfills.cs`
+(compiled out on net8). `app.manifest` declares Windows 7, 8, 8.1 and 10/11
+as supported OSes, otherwise Windows applies the compatibility shim of the
+oldest declared version and the OS version the agent reports is a lie.
+
+.NET 6 officially supports Windows 7 SP1 and 8.1. Windows 8 (NT 6.2) is not
+in the support matrix but runs the same build as long as the Universal C
+Runtime is installed (KB2999226); 8.1 ships it.
 
 ```sh
-# 64-bit Windows 7 (the usual case)
+# 64-bit legacy Windows (the usual case)
 dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
-  -p:EnableWindowsTargeting=true -p:Win7=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true -o out/win7-x64
+  -p:EnableWindowsTargeting=true -p:LegacyWindows=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true -o out/legacy-x64
 
-# 32-bit Windows 7
+# 32-bit legacy Windows
 dotnet publish agent-dotnet -c Release -r win-x86 --self-contained true \
-  -p:EnableWindowsTargeting=true -p:Win7=true \
-  -p:IncludeNativeLibrariesForSelfExtract=true -o out/win7-x86
+  -p:EnableWindowsTargeting=true -p:LegacyWindows=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true -o out/legacy-x86
 ```
 
 `IncludeNativeLibrariesForSelfExtract` matters here: without it
 `vcruntime140_cor3.dll` is published next to the exe, and the OTA path only
 carries a single file.
 
-Publish the result to the share as `rc-agent-win7-x64.exe` /
-`rc-agent-win7-x86.exe`. **Never point `agent_restart` with `updatePath`, or
-the hub's `MRC_AGENT_BINARY_UNC`, at a Windows 7 machine using
-`rc-agent-update.exe`**: that is the net8 build and it will not start.
+The Dockerfile publishes both architectures into the image as
+`rc-agent-win7-x64.exe` / `rc-agent-win7-x86.exe` and the hub serves them at
+`/agent/legacy.exe` and `/agent/legacy-x86.exe`; nothing goes to the share by
+default. If you need the UNC fallback, copy the same files to the share with
+the names `INSTALAR-AGENTE-WIN7.bat` expects. **Never point `agent_restart`
+with `updatePath`, or the hub's `MRC_AGENT_BINARY_UNC`, at a legacy machine
+using `rc-agent-update.exe`**: that is the net8 build and it will not start.
+
+Legacy auto-update goes over the network like the net8 one and uses its own
+hub settings, so the net8 build is never pulled. The Dockerfile already
+builds both architectures and the image sets:
+
+```sh
+MRC_AGENT_BINARY_PATH_LEGACY=/app/agent/rc-agent-win7-x64.exe      # /agent/legacy.exe
+MRC_AGENT_BINARY_PATH_LEGACY_X86=/app/agent/rc-agent-win7-x86.exe  # /agent/legacy-x86.exe
+```
+
+Overrides (all optional; the UNC flow is the fallback for machines that
+cannot reach the hub's HTTP face):
+
+```sh
+MRC_AGENT_BINARY_URL_LEGACY=/agent/legacy.exe      # or an absolute URL/CDN
+MRC_AGENT_BINARY_SHA256_LEGACY=<sha256>            # only honoured when served
+MRC_AGENT_BINARY_UNC_LEGACY=\\192.168.1.191\Hermes\rc-agent-win7-x64.exe
+# same three *_X86 variables for 32-bit Windows
+```
+
+The agent selects the `*Legacy` sources at build time
+(`AutoUpdate.IsLegacyBuild`) and, on 32-bit Windows, the `*X86` triple: a
+32-bit machine must never install the x64 exe. It verifies the version
+stamped in the binary; a `{version}` placeholder in the legacy UNC is filled
+like the net8 one. Without a legacy source it logs the skipped update and
+the machine is updated by hand with `INSTALAR-AGENTE-WIN7.bat`.
+
+The first legacy build with network auto-update has to be installed by hand:
+older legacy builds disable auto-update at compile time and ignore the new
+welcome fields.
 
 The Win7 target also requires SP1, KB2533623 and KB4474419 on the machine.
-UIA through FlaUI 4.x has not been validated against a real Windows 7 box;
+UIA through FlaUI 4.x has not been validated against a real Windows 7/8 box;
 CDP works with Chrome 109, the last Chrome for Windows 7. The legacy build
-reports the same version as the net8 one, so the hub cannot tell them apart.
-
-The Windows 7 build disables auto-update on purpose (`AutoUpdate.SupportedBuild`
-is false on `net6.0-windows`): `rc-agent-update.exe` is the net8 binary and
-would leave the machine without an agent. Those machines are updated by hand
-with `INSTALAR-AGENTE-WIN7.bat`, and the agent logs the skipped update.
+reports the same version as the net8 one, so the hub cannot tell them apart:
+keep the legacy source and the net8 source in sync, and never point a legacy
+setting at the net8 exe.

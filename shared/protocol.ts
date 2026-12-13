@@ -339,6 +339,18 @@ export const WelcomeMsg = z.object({
   agentBinaryUnc: z.string().min(1).optional(),
   /** sha256 of the published build: the agent MUST verify before swapping. */
   agentBinarySha256: z.string().min(1).optional(),
+  /**
+   * Legacy build (Windows 7 SP1 / 8 / 8.1, net6) equivalents of the three
+   * fields above. A legacy agent ignores the net8 binary and only updates from
+   * these; when they are absent it keeps running the installed build. The
+   * *X86 variants are for 32-bit Windows, which cannot start the x64 exe.
+   */
+  agentBinaryUrlLegacy: z.string().min(1).optional(),
+  agentBinaryUncLegacy: z.string().min(1).optional(),
+  agentBinarySha256Legacy: z.string().min(1).optional(),
+  agentBinaryUrlLegacyX86: z.string().min(1).optional(),
+  agentBinaryUncLegacyX86: z.string().min(1).optional(),
+  agentBinarySha256LegacyX86: z.string().min(1).optional(),
 });
 
 export const JobRequestMsg = z.object({

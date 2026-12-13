@@ -1,6 +1,7 @@
 # Contexto de build del servidor central.
-# El Dockerfile necesita: manifests de los 2 workspaces, shared/ y server/.
-# El agente Windows (.NET) no se compila aquí (ver agent-dotnet/ y el Dockerfile).
+# El Dockerfile necesita: manifests de los 2 workspaces, shared/ y server/,
+# y las fuentes del agente Windows (agent-dotnet/), que se compilan en la
+# etapa agent-builder (net8 + legacy net6).
 
 # VCS / CI / docs
 .git

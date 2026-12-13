@@ -12,6 +12,9 @@ namespace Mrc.Agent;
 ///    LAN: the hub runs in a Linux container and cannot reach the share, but
 ///    the agent can). Copied with retries since SMB can be slow to wake.
 ///  - AgentBinaryUrl: HTTP from the hub (relative URLs resolve against it).
+///
+/// The legacy build (Windows 7/8/8.1) reads the *Legacy variants instead: the
+/// default binary is net8 and would leave those machines without an agent.
 /// </summary>
 public static class AutoUpdate
 {
@@ -20,30 +23,34 @@ public static class AutoUpdate
     public static bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// False on the Windows 7 build (net6.0-windows): the share carries the
-    /// net8 binary, which does not start on Windows 7, so pulling it would leave
-    /// the machine without an agent. Those machines are updated by hand with
-    /// INSTALAR-AGENTE-WIN7.bat. Not a setting: a build fact.
+    /// True on the legacy build (net6.0-windows), the one that runs on
+    /// Windows 7 SP1, 8 and 8.1. The hub's default binary is net8 and does not
+    /// start there, so legacy agents only update from the separate legacy
+    /// source in the welcome. Not a setting: a build fact.
     /// </summary>
-    public static bool SupportedBuild =>
+    public static bool IsLegacyBuild =>
 #if NET6_0_WINDOWS
-        false;
-#else
         true;
+#else
+        false;
 #endif
+
+    /// <summary>Where this build may pull its next version from.</summary>
+    private sealed record UpdateSource(string? Unc, string? Url, string? Sha256);
+
+    private static UpdateSource SelectSource(WelcomeMsg welcome)
+    {
+        if (!IsLegacyBuild)
+            return new UpdateSource(welcome.AgentBinaryUnc, welcome.AgentBinaryUrl, welcome.AgentBinarySha256);
+        // A 32-bit Windows cannot start the x64 exe: use the x86 triple there
+        // and never fall back to the other architecture.
+        return Environment.Is64BitProcess
+            ? new UpdateSource(welcome.AgentBinaryUncLegacy, welcome.AgentBinaryUrlLegacy, welcome.AgentBinarySha256Legacy)
+            : new UpdateSource(welcome.AgentBinaryUncLegacyX86, welcome.AgentBinaryUrlLegacyX86, welcome.AgentBinarySha256LegacyX86);
+    }
 
     public static void Schedule(AgentConnection connection, WelcomeMsg welcome)
     {
-        if (!SupportedBuild)
-        {
-            if (!string.IsNullOrEmpty(welcome.LatestAgentVersion)
-                && Versions.Compare(welcome.LatestAgentVersion, Versions.Current) > 0)
-            {
-                Log.Info("auto-update skipped: this is the Windows 7 build",
-                    new { current = Versions.Current, latest = welcome.LatestAgentVersion, how = "run INSTALAR-AGENTE-WIN7.bat" });
-            }
-            return;
-        }
         if (!Enabled || !connection.Connected) return;
         if (string.IsNullOrEmpty(welcome.LatestAgentVersion)) return;
         if (Versions.Compare(welcome.LatestAgentVersion, Versions.Current) <= 0)
@@ -51,16 +58,23 @@ public static class AutoUpdate
             Log.Debug("auto-update: up to date", new { current = Versions.Current, latest = welcome.LatestAgentVersion });
             return;
         }
-        var hasUnc = !string.IsNullOrWhiteSpace(welcome.AgentBinaryUnc);
-        var hasUrl = !string.IsNullOrWhiteSpace(welcome.AgentBinaryUrl);
-        if (!hasUnc && !hasUrl)
+        var source = SelectSource(welcome);
+        if (string.IsNullOrWhiteSpace(source.Unc) && string.IsNullOrWhiteSpace(source.Url))
         {
-            Log.Warn("auto-update: server advertises a newer version without a source",
-                new { latest = welcome.LatestAgentVersion });
+            if (IsLegacyBuild)
+            {
+                Log.Info("auto-update skipped: no legacy build published for this Windows 7/8/8.1 agent",
+                    new { current = Versions.Current, latest = welcome.LatestAgentVersion, how = "publish MRC_AGENT_BINARY_UNC_LEGACY / MRC_AGENT_BINARY_URL_LEGACY or install by hand" });
+            }
+            else
+            {
+                Log.Warn("auto-update: server advertises a newer version without a source",
+                    new { latest = welcome.LatestAgentVersion });
+            }
             return;
         }
         if (Interlocked.Exchange(ref _scheduled, 1) == 1) return;
-        _ = Task.Run(() => RunAsync(welcome));
+        _ = Task.Run(() => RunAsync(welcome, source));
     }
 
     /// <summary>
@@ -101,7 +115,7 @@ public static class AutoUpdate
         public int Count { get; set; }
     }
 
-    private static async Task RunAsync(WelcomeMsg welcome)
+    private static async Task RunAsync(WelcomeMsg welcome, UpdateSource source)
     {
         if (TooManyAttempts(welcome.LatestAgentVersion ?? "")) return;
         var execPath = Environment.ProcessPath ?? "";
@@ -115,26 +129,27 @@ public static class AutoUpdate
         try
         {
             byte[] bytes;
-            if (!string.IsNullOrWhiteSpace(welcome.AgentBinaryUnc))
+            if (!string.IsNullOrWhiteSpace(source.Unc))
             {
-                Log.Info("auto-update: copying from share", new { unc = welcome.AgentBinaryUnc, latest = welcome.LatestAgentVersion });
-                bytes = await CopyFromShareAsync(welcome.AgentBinaryUnc!, staged + ".src").ConfigureAwait(false);
+                Log.Info("auto-update: copying from share", new { unc = source.Unc, latest = welcome.LatestAgentVersion });
+                bytes = await CopyFromShareAsync(source.Unc!, staged + ".src").ConfigureAwait(false);
             }
             else
             {
-                var url = ResolveBinaryUrl(welcome.AgentBinaryUrl!, Settings.Current.ServerUrl);
+                var url = ResolveBinaryUrl(source.Url!, Settings.Current.ServerUrl);
                 Log.Info("auto-update: downloading", new { url, latest = welcome.LatestAgentVersion });
                 bytes = await DownloadAsync(url).ConfigureAwait(false);
             }
 
             var sha256 = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
-            if (!string.IsNullOrEmpty(welcome.AgentBinarySha256) &&
-                !string.Equals(sha256, welcome.AgentBinarySha256, StringComparison.OrdinalIgnoreCase))
+            var expected = source.Sha256;
+            if (!string.IsNullOrEmpty(expected) &&
+                !string.Equals(sha256, expected, StringComparison.OrdinalIgnoreCase))
             {
                 var bad = staged + ".bad";
                 await File.WriteAllBytesAsync(bad, bytes).ConfigureAwait(false);
                 throw new InvalidOperationException(
-                    $"auto-update rejected: sha256 mismatch (expected {welcome.AgentBinarySha256[..16]}…, got {sha256[..16]}…)");
+                    $"auto-update rejected: sha256 mismatch (expected {Short(expected)}…, got {Short(sha256)}…)");
             }
 
             await File.WriteAllBytesAsync(staged, bytes).ConfigureAwait(false);
@@ -190,6 +205,9 @@ public static class AutoUpdate
     {
         try { File.Delete(path); } catch { /* best effort */ }
     }
+
+    /// <summary>Short prefix for logs; never throws on a short hash.</summary>
+    private static string Short(string value) => value.Length > 16 ? value[..16] : value;
 
     /// <summary>
     /// Drops the "downloaded from the network" mark (Zone.Identifier), so
