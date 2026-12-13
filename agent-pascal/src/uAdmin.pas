@@ -27,7 +27,7 @@ uses
 { ---------------- WinSpool ---------------- }
 
 type
-  TCP1252String = String[1252];
+  TCP1252String = type String[1252];
 
   TPrinterInfo2W = record
     pServerName: PWideChar;
@@ -112,16 +112,19 @@ function SpoolSetJob(hPrinter: THandle; jobId, level: DWORD; info: Pointer;
 function W2A1252(const WS: WideString): TCP1252String;
 var
   Need: Integer;
+  Buf: RawByteString;
 begin
   Result := '';
   if WS = '' then Exit;
   { Explicit 1252, not CP_ACP (0): on machines with the UTF-8 system
-    codepage enabled CP_ACP is 65001. }
+    codepage enabled CP_ACP is 65001. Convert into a raw buffer first
+    (byte-preserving), then tag it CP1252 via the result type. }
   Need := WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS), nil, 0, nil, nil);
   if Need <= 0 then Exit;
-  SetLength(Result, Need);
+  SetLength(Buf, Need);
   WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS),
-    PAnsiChar(Result), Need, nil, nil);
+    PAnsiChar(Buf), Need, nil, nil);
+  Result := TCP1252String(Buf);
 end;
 
 function W2A(P: PWideChar): TCP1252String;
