@@ -328,35 +328,12 @@ export const WelcomeMsg = z.object({
   agentId: z.string().min(1),
   serverTime: z.number(),
   heartbeatIntervalMs: z.number().int().positive(),
-  /** Latest agent build published by the server (auto-update, MRC_AGENT_LATEST_VERSION). */
-  latestAgentVersion: z.string().min(1).optional(),
-  /** Where to fetch that build over HTTP; relative URLs resolve against the hub origin. */
-  agentBinaryUrl: z.string().min(1).optional(),
   /**
-   * Where to copy that build from a Windows UNC path (e.g.
-   * `\\192.168.1.191\Hermes\rc-agent.exe`). Agents on the same LAN as the
-   * share use this instead of agentBinaryUrl, since the hub itself cannot read
-   * the share to serve it.
-   */
-  agentBinaryUnc: z.string().min(1).optional(),
-  /** sha256 of the published build: the agent MUST verify before swapping. */
-  agentBinarySha256: z.string().min(1).optional(),
-  /**
-   * Legacy build (Windows 7 SP1 / 8 / 8.1, net6) equivalents of the three
-   * fields above. A legacy agent ignores the net8 binary and only updates from
-   * these; when they are absent it keeps running the installed build. The
-   * *X86 variants are for 32-bit Windows, which cannot start the x64 exe.
-   */
-  agentBinaryUrlLegacy: z.string().min(1).optional(),
-  agentBinaryUncLegacy: z.string().min(1).optional(),
-  agentBinarySha256Legacy: z.string().min(1).optional(),
-  agentBinaryUrlLegacyX86: z.string().min(1).optional(),
-  agentBinaryUncLegacyX86: z.string().min(1).optional(),
-  agentBinarySha256LegacyX86: z.string().min(1).optional(),
-  /**
-   * Pascal build (agent-pascal, Free Pascal) equivalents. Only sent to
-   * agents whose hello carries `build: "pascal"`; .NET agents never see
-   * them (and vice versa), so the two fleets update from their own source.
+   * Pascal build (agent-pascal, Free Pascal) auto-update source. Only
+   * sent to agents whose hello carries `build: "pascal"`. The URL may be
+   * a Windows UNC path instead (agents on the same LAN as the share copy
+   * it directly, since the hub itself cannot read the share); the sha256
+   * is verified by the agent before swapping when present.
    */
   pascalLatestVersion: z.string().min(1).optional(),
   pascalBinaryUrl: z.string().min(1).optional(),

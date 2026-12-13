@@ -44,37 +44,15 @@ export interface ServerConfig {
   mcpHttpPort: number;
   /** Public base URL of the MCP HTTP face (MRC_PUBLIC_URL), e.g. http://192.168.1.192:8788. */
   publicUrl: string;
-  /** Auto-update: newest agent build announced in `welcome` (empty = off). */
+  /** Auto-update: newest Pascal build announced in `welcome` (empty = off). */
   agentLatestVersion: string;
-  /** Auto-update: binary URL (relative resolves against the hub origin). */
-  agentBinaryUrl: string;
-  /**
-   * Auto-update: Windows UNC path (or template) to the build, e.g.
-   * \\192.168.1.191\Hermes\rc-agent-{version}.exe. `{version}` is replaced
-   * with the announced version at runtime, so one env var covers every release.
-   * Agents on the same LAN copy it directly; the hub only forwards the path
-   * (it cannot read the share itself).
-   */
-  agentBinaryUnc: string;
-  /** Auto-update: expected sha256 of that binary (optional but recommended). */
-  agentBinarySha256: string;
-  /** Auto-update: local file served at /agent/latest.exe (empty = not served). */
-  agentBinaryPath: string;
-  /** Legacy (Windows 7/8/8.1) auto-update: binary URL, UNC path and sha256. */
-  agentBinaryUrlLegacy: string;
-  agentBinaryUncLegacy: string;
-  agentBinarySha256Legacy: string;
-  /** Legacy auto-update: local file served at /agent/legacy.exe (empty = not served). */
-  agentBinaryPathLegacy: string;
-  /** Same for 32-bit Windows: served at /agent/legacy-x86.exe. */
-  agentBinaryUrlLegacyX86: string;
-  agentBinaryUncLegacyX86: string;
-  agentBinarySha256LegacyX86: string;
-  agentBinaryPathLegacyX86: string;
   /**
    * Pascal build (agent-pascal) auto-update: binary served at
    * /agent/pascal.exe when a local file is configured/found, plus the
    * URL/UNC/sha overrides. Announced only to `build: "pascal"` agents.
+   * The UNC value may carry a `{version}` placeholder, replaced with the
+   * announced version at runtime; agents on the same LAN copy it directly
+   * and the hub only forwards the path (it cannot read the share itself).
    */
   agentPascalBinaryPath: string;
   agentPascalBinaryUrl: string;
@@ -110,8 +88,8 @@ function portOrZero(raw: string | undefined, name: string, fallback: number): nu
 
 /**
  * File inside the image layout (`<dataDir>/../../agent/<name>`), or "" in dev
- * checkouts, where OTA stays off unless the matching MRC_AGENT_BINARY_PATH
- * points at a binary.
+ * checkouts, where OTA stays off unless MRC_AGENT_PASCAL_PATH points at a
+ * binary.
  */
 function existingAgentBinary(dataDir: string, name: string): string {
   const candidate = join(dataDir, "..", "..", "agent", name);
@@ -120,11 +98,6 @@ function existingAgentBinary(dataDir: string, name: string): string {
   } catch {
     return "";
   }
-}
-
-/** The net8 build the Docker image ships. */
-function defaultAgentBinaryPath(dataDir: string): string {
-  return existingAgentBinary(dataDir, "rc-agent.exe");
 }
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): ServerConfig {
@@ -163,25 +136,9 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     // it is the single source of truth for both the hub and the agent, and an
     // operator cannot pin an older one here.
     agentLatestVersion: VERSION,
-    agentBinaryUrl: env.MRC_AGENT_BINARY_URL?.trim() ?? "",
-    agentBinaryUnc: env.MRC_AGENT_BINARY_UNC?.trim() ?? "",
-    agentBinarySha256: env.MRC_AGENT_BINARY_SHA256?.trim().toLowerCase() ?? "",
-    // Default to the build shipped in the image (see Dockerfile), so a deploy
-    // publishes the agent automatically without any environment variable.
-    agentBinaryPath: env.MRC_AGENT_BINARY_PATH?.trim() || defaultAgentBinaryPath(dataDir),
-    // The Dockerfile also compiles the legacy build (net6) and drops it next
-    // to the net8 one, so it is served over HTTP by default; the UNC/URL vars
-    // remain as an override or as a fallback for machines without HTTP.
-    agentBinaryUrlLegacy: env.MRC_AGENT_BINARY_URL_LEGACY?.trim() ?? "",
-    agentBinaryUncLegacy: env.MRC_AGENT_BINARY_UNC_LEGACY?.trim() ?? "",
-    agentBinarySha256Legacy: env.MRC_AGENT_BINARY_SHA256_LEGACY?.trim().toLowerCase() ?? "",
-    agentBinaryPathLegacy:
-      env.MRC_AGENT_BINARY_PATH_LEGACY?.trim() || existingAgentBinary(dataDir, "rc-agent-win7-x64.exe"),
-    agentBinaryUrlLegacyX86: env.MRC_AGENT_BINARY_URL_LEGACY_X86?.trim() ?? "",
-    agentBinaryUncLegacyX86: env.MRC_AGENT_BINARY_UNC_LEGACY_X86?.trim() ?? "",
-    agentBinarySha256LegacyX86: env.MRC_AGENT_BINARY_SHA256_LEGACY_X86?.trim().toLowerCase() ?? "",
-    agentBinaryPathLegacyX86:
-      env.MRC_AGENT_BINARY_PATH_LEGACY_X86?.trim() || existingAgentBinary(dataDir, "rc-agent-win7-x86.exe"),
+    // Default to the Pascal build shipped in the image (see Dockerfile), so
+    // a deploy publishes the agent automatically without any env variable;
+    // the URL/UNC vars remain as overrides/fallbacks.
     agentPascalBinaryPath:
       env.MRC_AGENT_PASCAL_PATH?.trim() || existingAgentBinary(dataDir, "rc-agent-pascal.exe"),
     agentPascalBinaryUrl: env.MRC_AGENT_PASCAL_BINARY_URL?.trim() ?? "",

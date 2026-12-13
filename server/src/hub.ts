@@ -178,19 +178,12 @@ export interface HubOptions {
   maxJobsPerAgent: number;
   /** Max accepted jobs per agent in a rolling 60s window (rate_limited above). */
   maxJobsPerMinute: number;
-  /** Auto-update: newest published agent build (announced in `welcome`). */
+  /**
+   * Auto-update (Pascal only): newest published Pascal build, announced
+   * in `welcome` only to build:"pascal" agents. Legacy hellos without a
+   * build are still accepted for job traffic but receive no update fields.
+   */
   update?: {
-    latestVersion?: string;
-    binaryUrl?: string;
-    binaryUnc?: string;
-    binarySha256?: string;
-    binaryUrlLegacy?: string;
-    binaryUncLegacy?: string;
-    binarySha256Legacy?: string;
-    binaryUrlLegacyX86?: string;
-    binaryUncLegacyX86?: string;
-    binarySha256LegacyX86?: string;
-    /** Pascal build (agent-pascal): announced only to build:"pascal" agents. */
     pascalLatestVersion?: string;
     pascalBinaryUrl?: string;
     pascalBinaryUnc?: string;
@@ -473,8 +466,8 @@ export class Hub {
       agentId: record.agentId,
       serverTime: Date.now(),
       heartbeatIntervalMs: this.opts.heartbeatIntervalMs,
-      // Pascal agents get their own update channel; .NET agents (the default
-      // when `build` is absent) keep receiving the fields below unchanged.
+      // Pascal-only update channel: announced only to build:"pascal"
+      // agents. Legacy hellos (no build) get no update fields at all.
       ...(hello.build === "pascal"
         ? {
             ...(this.opts.update?.pascalLatestVersion
@@ -493,29 +486,6 @@ export class Hub {
               ? { pascalBinarySha256: this.opts.update.pascalBinarySha256 }
               : {}),
           }
-        : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.latestVersion
-        ? { latestAgentVersion: this.opts.update.latestVersion }
-        : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binaryUrl ? { agentBinaryUrl: this.opts.update.binaryUrl } : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binaryUnc
-        ? { agentBinaryUnc: this.opts.update.binaryUnc.replace("{version}", this.opts.update.latestVersion ?? "") }
-        : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binarySha256 ? { agentBinarySha256: this.opts.update.binarySha256 } : {}),
-      // Legacy agents (Windows 7/8/8.1, net6) ignore the net8 binary above and
-      // update only from their own advertised source.
-      ...(hello.build !== "pascal" && this.opts.update?.binaryUrlLegacy ? { agentBinaryUrlLegacy: this.opts.update.binaryUrlLegacy } : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binaryUncLegacy
-        ? { agentBinaryUncLegacy: this.opts.update.binaryUncLegacy.replace("{version}", this.opts.update.latestVersion ?? "") }
-        : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binarySha256Legacy ? { agentBinarySha256Legacy: this.opts.update.binarySha256Legacy } : {}),
-      // 32-bit legacy Windows: the x64 exe cannot start there.
-      ...(hello.build !== "pascal" && this.opts.update?.binaryUrlLegacyX86 ? { agentBinaryUrlLegacyX86: this.opts.update.binaryUrlLegacyX86 } : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binaryUncLegacyX86
-        ? { agentBinaryUncLegacyX86: this.opts.update.binaryUncLegacyX86.replace("{version}", this.opts.update.latestVersion ?? "") }
-        : {}),
-      ...(hello.build !== "pascal" && this.opts.update?.binarySha256LegacyX86
-        ? { agentBinarySha256LegacyX86: this.opts.update.binarySha256LegacyX86 }
         : {}),
     });
     this.opts.registry.touch(record.agentId, {

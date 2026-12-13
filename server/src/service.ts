@@ -27,13 +27,7 @@ function tlsOptions(config: ServerConfig): { cert: string; key: string } | undef
   } as unknown as { cert: string; key: string };
 }
 
-/** Auto-update: path where the hub hands out the published agent binary. */
-export const AGENT_BINARY_PATH = "/agent/latest.exe";
-/** Auto-update: same endpoint for the legacy (Windows 7/8/8.1) build. */
-export const AGENT_LEGACY_BINARY_PATH = "/agent/legacy.exe";
-/** Auto-update: legacy build for 32-bit Windows. */
-export const AGENT_LEGACY_BINARY_PATH_X86 = "/agent/legacy-x86.exe";
-/** Auto-update: Pascal build (agent-pascal, Free Pascal). */
+/** Auto-update: path where the hub hands out the published Pascal agent binary. */
 export const AGENT_PASCAL_BINARY_PATH = "/agent/pascal.exe";
 
 export interface Service {  server: Server<WsData>;
@@ -63,71 +57,12 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
   });
   const audit = new AuditLog(config.auditPath);
 
-  // Auto-update, HTTP route: the hub serves the binary itself, so it can hash
-  // it and let the agent verify the download.
-  //
-  // Auto-update, UNC route: the build lives on a share the hub cannot read,
-  // so no hash is published here. A stale MRC_AGENT_BINARY_SHA256 would make
-  // the agent reject every real build, so it is only honoured when it comes
-  // from the file the hub actually serves. Agents verify the UNC download by
-  // the version stamped in the binary instead.
-  const servesBinary = Boolean(config.agentBinaryPath);
-  let agentBinarySha256 = servesBinary ? config.agentBinarySha256 : "";
-  if (servesBinary && !agentBinarySha256) {
-    try {
-      const buf = readFileSync(config.agentBinaryPath);
-      agentBinarySha256 = createHash("sha256").update(buf).digest("hex");
-      logger.info("computed agent binary sha256 from file", { path: config.agentBinaryPath, sha256: agentBinarySha256 });
-    } catch (err) {
-      logger.warn("could not read agent binary for sha256", { path: config.agentBinaryPath, error: String(err) });
-    }
-  }
-  if (!servesBinary && config.agentBinarySha256) {
-    logger.warn("ignoring MRC_AGENT_BINARY_SHA256: the hub does not serve the binary, so the hash cannot be verified", {
-      sha256: config.agentBinarySha256,
-    });
-  }
-
-  // Legacy build (Windows 7 SP1 / 8 / 8.1, net6): the net8 binary above does
-  // not start there, so it gets its own source and hash under the same rules.
-  // Two architectures: a 32-bit Windows cannot start the x64 exe.
-  const servesLegacyBinary = Boolean(config.agentBinaryPathLegacy);
-  const servesLegacyBinaryX86 = Boolean(config.agentBinaryPathLegacyX86);
-  function legacySha256(path: string, configured: string, arch: string): string {
-    if (!path) {
-      if (configured) {
-        logger.warn(
-          `ignoring MRC_AGENT_BINARY_SHA256_LEGACY${arch === "x86" ? "_X86" : ""}: the hub does not serve that legacy binary, so the hash cannot be verified`,
-          { sha256: configured },
-        );
-      }
-      return "";
-    }
-    if (configured) return configured;
-    try {
-      const buf = readFileSync(path);
-      const sha = createHash("sha256").update(buf).digest("hex");
-      logger.info("computed legacy agent binary sha256 from file", { arch, path, sha256: sha });
-      return sha;
-    } catch (err) {
-      logger.warn("could not read legacy agent binary for sha256", { arch, path, error: String(err) });
-      return "";
-    }
-  }
-  const agentBinarySha256Legacy = legacySha256(
-    config.agentBinaryPathLegacy,
-    config.agentBinarySha256Legacy,
-    "x64",
-  );
-  const agentBinarySha256LegacyX86 = legacySha256(
-    config.agentBinaryPathLegacyX86,
-    config.agentBinarySha256LegacyX86,
-    "x86",
-  );
-
-  // Pascal build (agent-pascal): same rules as above — hash only honoured
-  // when the hub actually serves the file; otherwise the agent verifies the
-  // stamped binary version instead.
+  // Auto-update (Pascal only). HTTP route: the hub serves the binary
+  // itself, so it can hash it and let the agent verify the download.
+  // UNC route: the build lives on a share the hub cannot read, so no
+  // hash is published there; a configured sha256 is only honoured when
+  // it comes from the file the hub actually serves. Agents verify the
+  // UNC download by the version stamped in the binary instead.
   const servesPascalBinary = Boolean(config.agentPascalBinaryPath);
   let agentPascalBinarySha256 = servesPascalBinary ? config.agentPascalBinarySha256 : "";
   if (servesPascalBinary && !agentPascalBinarySha256) {
@@ -166,22 +101,6 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
     ...(config.agentLatestVersion
       ? {
           update: {
-            latestVersion: config.agentLatestVersion,
-            ...(servesBinary || config.agentBinaryUrl
-              ? { binaryUrl: config.agentBinaryUrl || "/agent/latest.exe" }
-              : {}),
-            ...(config.agentBinaryUnc ? { binaryUnc: config.agentBinaryUnc } : {}),
-            ...(agentBinarySha256 ? { binarySha256: agentBinarySha256 } : {}),
-            ...(servesLegacyBinary || config.agentBinaryUrlLegacy
-              ? { binaryUrlLegacy: config.agentBinaryUrlLegacy || AGENT_LEGACY_BINARY_PATH }
-              : {}),
-            ...(config.agentBinaryUncLegacy ? { binaryUncLegacy: config.agentBinaryUncLegacy } : {}),
-            ...(agentBinarySha256Legacy ? { binarySha256Legacy: agentBinarySha256Legacy } : {}),
-            ...(servesLegacyBinaryX86 || config.agentBinaryUrlLegacyX86
-              ? { binaryUrlLegacyX86: config.agentBinaryUrlLegacyX86 || AGENT_LEGACY_BINARY_PATH_X86 }
-              : {}),
-            ...(config.agentBinaryUncLegacyX86 ? { binaryUncLegacyX86: config.agentBinaryUncLegacyX86 } : {}),
-            ...(agentBinarySha256LegacyX86 ? { binarySha256LegacyX86: agentBinarySha256LegacyX86 } : {}),
             ...(servesPascalBinary || config.agentPascalBinaryUrl || config.agentPascalBinaryUnc
               ? { pascalLatestVersion: config.agentLatestVersion }
               : {}),
@@ -244,36 +163,9 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
           lastAgentSeenAt: stats.lastAgentSeenAt ? new Date(stats.lastAgentSeenAt).toISOString() : null,
         });
       }
-      // Auto-update: hand out the published agent binary (opt-in via
-      // MRC_AGENT_BINARY_PATH). Unauthenticated by design: the file is a
+      // Auto-update: hand out the published Pascal agent binary (opt-in via
+      // MRC_AGENT_PASCAL_PATH). Unauthenticated by design: the file is a
       // public program, and the agents themselves still need a token.
-      if (url.pathname === AGENT_BINARY_PATH && config.agentBinaryPath) {
-        const file = Bun.file(config.agentBinaryPath);
-        return new Response(file, {
-          headers: {
-            "content-type": "application/octet-stream",
-            "content-disposition": `attachment; filename="${basename(config.agentBinaryPath)}"`,
-          },
-        });
-      }
-      if (url.pathname === AGENT_LEGACY_BINARY_PATH && config.agentBinaryPathLegacy) {
-        const file = Bun.file(config.agentBinaryPathLegacy);
-        return new Response(file, {
-          headers: {
-            "content-type": "application/octet-stream",
-            "content-disposition": `attachment; filename="${basename(config.agentBinaryPathLegacy)}"`,
-          },
-        });
-      }
-      if (url.pathname === AGENT_LEGACY_BINARY_PATH_X86 && config.agentBinaryPathLegacyX86) {
-        const file = Bun.file(config.agentBinaryPathLegacyX86);
-        return new Response(file, {
-          headers: {
-            "content-type": "application/octet-stream",
-            "content-disposition": `attachment; filename="${basename(config.agentBinaryPathLegacyX86)}"`,
-          },
-        });
-      }
       if (url.pathname === AGENT_PASCAL_BINARY_PATH && config.agentPascalBinaryPath) {
         const file = Bun.file(config.agentPascalBinaryPath);
         return new Response(file, {

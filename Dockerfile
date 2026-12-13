@@ -9,21 +9,17 @@
 #     --env-file .env \
 #     mrc-server
 #
-# Dos puertos: 8787 = WebSocket de los agentes (rc-agent.exe), 8788 = MCP HTTP
+# Dos puertos: 8787 = WebSocket de los agentes (rc-agent-pascal.exe), 8788 = MCP HTTP
 # para opencode. Los datos (SQLite de tokens, auditoría, screenshots) viven en
 # /app/server/data -> monta un volumen o se pierden al recrear el contenedor.
 #
-# El agente Windows (.NET 8, agent-dotnet/) SE compila aqui en una etapa
-# separada (cross-compile para win-x64 con EnableWindowsTargeting) y se
-# deja en /app/agent/rc-agent.exe. El hub lo sirve por HTTP en
-# /agent/latest.exe (MRC_AGENT_BINARY_PATH) y los agentes lo descargan
-# automaticamente al conectarse (OTA). Las builds legacy para Windows 7 SP1 /
-# 8 / 8.1 (net6, x64/x86) se compilan en la misma etapa y el hub las sirve en
-# /agent/legacy.exe y /agent/legacy-x86.exe (ver docs/OPERATIONS.md).
-# El agente Pascal (agent-pascal/, Free Pascal) se compila en su propia
-# etapa (cross-compile win64 con FPC + mingw) y el hub lo sirve en
-# /agent/pascal.exe (MRC_AGENT_PASCAL_PATH); su OTA usa el canal pascal*
-# del welcome, separado del .NET.
+# El agente Windows es el Pascal (agent-pascal/, Free Pascal): se compila
+# aqui en una etapa separada (cross-compile win64 con FPC + mingw) y se
+# deja en /app/agent/rc-agent-pascal.exe. El hub lo sirve por HTTP en
+# /agent/pascal.exe (MRC_AGENT_PASCAL_PATH) y los agentes Pascal lo
+# descargan automaticamente al conectarse cuando el welcome anuncia una
+# version mayor (OTA, canal pascal*). El build .NET (agent-dotnet/) ya no
+# se compila ni se sirve: la flota migro por completo al Pascal.
 
 # ---------------------------------------------------------------------------
 # 0a) helper Java del agente (lectura del árbol AWT de apps Swing)
@@ -38,44 +34,13 @@ RUN javac --release 8 -cp java-helper/lib/asm-9.7.jar -d build/classes java-help
  && mkdir -p /out && cp build/mcp-awt-helper.jar /out/mcp-awt-helper.jar
 
 # ---------------------------------------------------------------------------
-# 0) agente Windows: net8 win-x64 + legacy net6 win-x64/x86 (self-contained)
-# ---------------------------------------------------------------------------
-FROM mcr.microsoft.com/dotnet/sdk:8.0 AS agent-builder
-WORKDIR /src
-COPY agent-dotnet ./agent-dotnet
-# El csproj lee ../shared/version.ts para estampar Version/FileVersion: sin
-# este archivo el binario sale como 1.0.0 y los agentes rechazan el OTA
-# ("the build is 1.0.0, the hub announced X").
-COPY shared/version.ts ./shared/version.ts
-# El jar del helper AWT ya compilado: el csproj lo embebe tal cual (aquí no
-# hay JDK; su target BuildJavaHelper solo lo regenera si javac existe).
-COPY --from=java-builder /out/mcp-awt-helper.jar ./agent-dotnet/java-helper/build/mcp-awt-helper.jar
-RUN dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
-      -p:EnableWindowsTargeting=true \
-      -p:IncludeNativeLibrariesForSelfExtract=true \
-      -p:RequireJavaHelper=true \
-      -o /out -v q --nologo
-# Legacy build (net6) para Windows 7 SP1 / 8 / 8.1, x64 y x86: esos equipos no
-# pueden ejecutar el binario net8. Mismas fuentes, target framework anterior.
-RUN dotnet publish agent-dotnet -c Release -r win-x64 --self-contained true \
-      -p:EnableWindowsTargeting=true -p:LegacyWindows=true \
-      -p:IncludeNativeLibrariesForSelfExtract=true \
-      -p:RequireJavaHelper=true \
-      -o /out/legacy-x64 -v q --nologo
-RUN dotnet publish agent-dotnet -c Release -r win-x86 --self-contained true \
-      -p:EnableWindowsTargeting=true -p:LegacyWindows=true \
-      -p:IncludeNativeLibrariesForSelfExtract=true \
-      -p:RequireJavaHelper=true \
-      -o /out/legacy-x86 -v q --nologo
-
-# ---------------------------------------------------------------------------
-# 0b) agente Windows (Pascal): agent-pascal/ con Free Pascal (cross win64)
+# 0) agente Windows (Pascal): agent-pascal/ con Free Pascal (cross win64)
 # ---------------------------------------------------------------------------
 # Mismos paquetes que el entorno de desarrollo (Debian + FPC 3.2.2): el
 # compilador, las units win64 (rtl/base/fcl/net) y el binutils mingw para
 # enlazar y para windres (el recurso VS_VERSIONINFO que el OTA verifica).
-# build.sh lee shared/version.ts para estampar la versión, igual que el
-# csproj .NET, y embebe el jar del helper AWT de la etapa java-builder.
+# build.sh lee shared/version.ts para estampar la versión y embebe el jar
+# del helper AWT de la etapa java-builder.
 FROM debian:trixie-slim AS pascal-builder
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -116,22 +81,14 @@ ENV NODE_ENV=production \
     MRC_MCP_HTTP_PORT=8788 \
     MRC_DATA_DIR=/app/server/data \
     MRC_LOG_LEVEL=info \
-    MRC_AGENT_BINARY_PATH=/app/agent/rc-agent.exe \
-    MRC_AGENT_BINARY_PATH_LEGACY=/app/agent/rc-agent-win7-x64.exe \
-    MRC_AGENT_BINARY_PATH_LEGACY_X86=/app/agent/rc-agent-win7-x86.exe \
     MRC_AGENT_PASCAL_PATH=/app/agent/rc-agent-pascal.exe
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.json ./
 COPY shared ./shared
 COPY server ./server
-# Binarios del agente (build cross-compilado en la etapa agent-builder):
-# net8 para Win10/11 y legacy net6 para Win7/8/8.1 (x64 y x86), servidos en
-# /agent/latest.exe, /agent/legacy.exe y /agent/legacy-x86.exe. El build
-# Pascal (etapa pascal-builder) se sirve en /agent/pascal.exe.
-COPY --from=agent-builder /out/rc-agent.exe /app/agent/rc-agent.exe
-COPY --from=agent-builder /out/legacy-x64/rc-agent.exe /app/agent/rc-agent-win7-x64.exe
-COPY --from=agent-builder /out/legacy-x86/rc-agent.exe /app/agent/rc-agent-win7-x86.exe
+# Binario del agente Pascal (build cross-compilado en la etapa
+# pascal-builder), servido en /agent/pascal.exe.
 COPY --from=pascal-builder /out/rc-agent-pascal.exe /app/agent/rc-agent-pascal.exe
 
 # Usuario sin privilegios; el directorio de datos es el único escribible.
