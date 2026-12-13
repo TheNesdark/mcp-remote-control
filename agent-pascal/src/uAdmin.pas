@@ -115,15 +115,13 @@ begin
     Result := WideString(P);
 end;
 
-{ TJSONString holding exactly this Unicode text. Going through
-  UTF8Encode -> UnicodeString decode is the path the rest of the agent
-  already uses successfully for AWT/UIA texts; a direct WideString ->
-  UnicodeString assignment round-trips through the system codepage on
-  this FPC setup and mojibakes accented names. }
+{ TJSONString holding exactly this Unicode text. Feed fpjson UTF-8
+  bytes (the same shape the AWT paths produce): assigning via .Value
+  round-trips through the system codepage on this FPC setup and
+  mojibakes accented names. }
 function JStr(const WS: WideString): TJSONString;
 begin
-  Result := TJSONString.Create('');
-  Result.Value := UnicodeString(UTF8Encode(WS));
+  Result := TJSONString.Create(String(UTF8Encode(WS)));
 end;
 
 function SpoolFail(const Step: String): String;
