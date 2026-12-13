@@ -12,6 +12,7 @@ import { registerAgentJobs } from "./agent-jobs.ts";
 import { registerAgentMessage } from "./agent-message.ts";
 import { registerAgentNet } from "./agent-net.ts";
 import { registerAgentPower } from "./agent-power.ts";
+import { registerAgentPrinters } from "./agent-printers.ts";
 import { registerAgentPs } from "./agent-ps.ts";
 import { registerAgentRestart } from "./agent-restart.ts";
 import { registerAgentScreenshot } from "./agent-screenshot.ts";
@@ -60,6 +61,7 @@ export function registerTools(server: McpServer, hub: Hub, options: ToolsOptions
   registerAgentNet(server, hub, audit);
   registerAgentPower(server, hub, audit);
   registerAgentMessage(server, hub, audit);
+  registerAgentPrinters(server, hub, audit);
   registerAgentSoftware(server, hub, audit);
   registerAgentTime(server, hub, audit);
   registerAgentSessions(server, hub, audit);

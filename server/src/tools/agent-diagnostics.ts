@@ -1,8 +1,7 @@
 /**
- * Fleet diagnostics: installed software, clock/NTP health and interactive
- * sessions. All three are fixed PowerShell probes wrapped in the shared
- * `{ok,data}` envelope (see powershell.ts), so they work on every agent that
- * can run `exec` with shell=powershell and need no agent-side changes.
+ * Fleet diagnostics: installed software (native software.list job on the
+ * agent), clock/NTP health and interactive sessions (fixed PowerShell
+ * probes wrapped in the shared `{ok,data}` envelope, see powershell.ts).
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
@@ -15,7 +14,6 @@ import {
   psEnvelopeData,
   psExecParams,
   psFailure,
-  psQuote,
   windowsOnly,
 } from "./powershell.ts";
 
@@ -45,47 +43,6 @@ export interface SoftwareData {
   programs: SoftwareEntry[];
 }
 
-/** Reads the Add/Remove Programs registry keys (HKLM 64+32 bit, optionally HKCU). */
-export function softwareScript(args: SoftwareArgs): string {
-  return buildPsScript([
-    `$__filter = ${psQuote((args.filter ?? "").toLowerCase())}`,
-    `$__scope = ${psQuote(args.scope)}`,
-    `$__top = ${args.top}`,
-    "$__keys = @()",
-    "if ($__scope -ne 'user') {",
-    "  $__keys += 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
-    "  $__keys += 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'",
-    "}",
-    "if ($__scope -ne 'machine') { $__keys += 'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' }",
-    "$__items = foreach ($__key in $__keys) {",
-    "  Get-ItemProperty -Path $__key -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName } | ForEach-Object {",
-    "    $__isUser = $_.PSPath.ToString().Contains('HKEY_CURRENT_USER')",
-    // Plain hashtables and no if-statements inside the literal: Windows 7
-    // agents run PowerShell 2.0, where neither [pscustomobject] nor
-    // expression-valued ifs inside hash literals exist.
-    "    $__dname = \"$($_.DisplayName)\"",
-    "    $__dver = $null; if ($_.DisplayVersion) { $__dver = \"$($_.DisplayVersion)\" }",
-    "    $__dpub = $null; if ($_.Publisher) { $__dpub = \"$($_.Publisher)\" }",
-    "    $__ddate = $null; if ($_.InstallDate) { $__ddate = \"$($_.InstallDate)\" }",
-    "    $__dloc = $null; if ($_.InstallLocation) { $__dloc = \"$($_.InstallLocation)\" }",
-    "    @{ name = $__dname; version = $__dver; publisher = $__dpub; installDate = $__ddate; installLocation = $__dloc; scope = $(if ($__isUser) { 'user' } else { 'machine' }) }",
-    "  }",
-    "}",
-    // Deduplicate by name+version (32/64-bit entries repeat themselves),
-    // without Group-Object over hashtables (unreliable in PowerShell 2.0).
-    "$__seen = @{}",
-    "$__dedup = @()",
-    "foreach ($__it in @($__items)) {",
-    "  $__dk = \"$($__it.name)|$($__it.version)\"",
-    "  if (-not $__seen.ContainsKey($__dk)) { $__seen[$__dk] = $true; $__dedup += ,$__it }",
-    "}",
-    "$__items = @($__dedup)",
-    "if ($__filter) { $__items = @($__items | Where-Object { $_.name.ToLower().Contains($__filter) }) }",
-    "$__items = @($__items | Sort-Object { $_['name'] })",
-    "$__r = @{ total = @($__items).Count; scope = $__scope; programs = @($__items | Select-Object -First $__top) }",
-  ]);
-}
-
 export function registerAgentSoftware(server: McpServer, hub: Hub, audit: AuditLog | null = null): void {
   registerJobTool<SoftwareArgs>(server, hub, audit, {
     name: "agent_software",
@@ -104,20 +61,14 @@ export function registerAgentSoftware(server: McpServer, hub: Hub, audit: AuditL
     },
     options: {
       op: "agent_software",
-      jobType: "exec",
+      jobType: "software.list",
       validate: windowsOnly(hub),
-      timeoutMs: () => PS_DEFAULT_TIMEOUT_MS,
-      buildParams: (args) =>
-        psExecParams(
-          softwareScript({
-            agent: args.agent,
-            ...(args.filter !== undefined ? { filter: args.filter } : {}),
-            scope: args.scope ?? "machine",
-            top: args.top ?? 200,
-          }),
-        ),
-      buildFailure: (outcome) => psFailure(outcome),
-      buildResult: (outcome) => psEnvelopeData<SoftwareData>(outcome.stdout),
+      buildParams: (args) => ({
+        ...(args.filter !== undefined ? { filter: args.filter } : {}),
+        scope: args.scope ?? "machine",
+        top: args.top ?? 200,
+      }),
+      buildResult: (outcome) => JSON.parse(outcome.stdout || "{}") as SoftwareData,
     },
   });
 }
@@ -204,6 +155,7 @@ export function registerAgentTime(server: McpServer, hub: Hub, audit: AuditLog |
 
 export interface SessionsArgs {
   agent: string;
+  operation?: "list" | "lock";
   interactiveOnly?: boolean;
 }
 
@@ -269,25 +221,36 @@ export function sessionsScript(args: { interactiveOnly: boolean }): string {
 export function registerAgentSessions(server: McpServer, hub: Hub, audit: AuditLog | null = null): void {
   registerJobTool<SessionsArgs>(server, hub, audit, {
     name: "agent_sessions",
-    title: "List logon sessions on a remote agent",
+    title: "List logon sessions, or lock the console, on a remote agent",
     description:
-      "Who is logged on at the machine's console and over RDP, read through CIM (works regardless of the Windows " +
-      "display language). By default only interactive and remote-interactive (RDP) logons are returned; set " +
-      "interactiveOnly=false to include service/batch/network sessions too (they are collapsed per user and show a " +
-      "count). Use it to see whether someone is in front of the PC before rebooting it, or to find leftover RDP " +
-      "sessions. When the agent runs without elevated rights it may only see its own sessions.",
+      "operation='list' (default): who is logged on at the machine's console and over RDP, read through CIM " +
+      "(works regardless of the Windows display language). By default only interactive and " +
+      "remote-interactive (RDP) logons are returned; set interactiveOnly=false to include " +
+      "service/batch/network sessions too (they are collapsed per user and show a count). Use it to see " +
+      "whether someone is in front of the PC before rebooting it, or to find leftover RDP sessions. " +
+      "When the agent runs without elevated rights it may only see its own sessions. " +
+      "operation='lock' locks the interactive console session of the logged-on user right away " +
+      "(rundll32 LockWorkStation); the agent itself keeps running.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
-      interactiveOnly: z.boolean().optional().describe("Only console/RDP logons (default true)."),
+      operation: z.enum(["list", "lock"]).optional().describe("list (default) = who is logged on; lock = lock the interactive console session now."),
+      interactiveOnly: z.boolean().optional().describe("(list) Only console/RDP logons (default true)."),
     },
     options: {
-      op: "agent_sessions",
+      op: (args) => (args.operation === "lock" ? "agent_sessions_lock" : "agent_sessions"),
       jobType: "exec",
       validate: windowsOnly(hub),
       timeoutMs: () => PS_DEFAULT_TIMEOUT_MS,
-      buildParams: (args) => psExecParams(sessionsScript({ interactiveOnly: args.interactiveOnly ?? true })),
-      buildFailure: (outcome) => psFailure(outcome),
-      buildResult: (outcome) => psEnvelopeData<SessionsData>(outcome.stdout),
+      buildParams: (args) =>
+        args.operation === "lock"
+          ? { command: "rundll32.exe user32.dll,LockWorkStation", shell: "cmd" }
+          : psExecParams(sessionsScript({ interactiveOnly: args.interactiveOnly ?? true })),
+      buildFailure: (outcome, args) =>
+        args.operation === "lock"
+          ? { ok: false, error: outcome.error ?? "lock failed" }
+          : psFailure(outcome),
+      buildResult: (outcome, args) =>
+        args.operation === "lock" ? { locked: true } : psEnvelopeData<SessionsData>(outcome.stdout),
     },
   });
 }

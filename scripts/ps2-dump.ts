@@ -16,7 +16,7 @@ import {
 } from "../server/src/tools/agent-fs.ts";
 import { eventLogScript } from "../server/src/tools/agent-eventlog.ts";
 import { servicesListScript } from "../server/src/tools/agent-services.ts";
-import { softwareScript, timeScript, sessionsScript } from "../server/src/tools/agent-diagnostics.ts";
+import { timeScript, sessionsScript } from "../server/src/tools/agent-diagnostics.ts";
 import { netPortsScript, netTestScript } from "../server/src/tools/agent-net.ts";
 
 const out = process.argv[2] ?? "/tmp/ps2tests";
@@ -35,7 +35,6 @@ const files: Record<string, string> = {
   "delete-dir.ps1": fsDeleteScript({ path: `${T}\\sub`, recursive: true }),
   "eventlog.ps1": eventLogScript({ agent: "AUTORIZACION", log: "System", level: "error", hours: 48, max: 3, messageChars: 120 }),
   "services.ps1": servicesListScript({ agent: "AUTORIZACION", filter: "chrome", top: 5 }),
-  "software.ps1": softwareScript({ agent: "AUTORIZACION", filter: "chrome", scope: "machine", top: 5 }),
   "time.ps1": timeScript(),
   "sessions.ps1": sessionsScript({ interactiveOnly: true }),
   "sessions-all.ps1": sessionsScript({ interactiveOnly: false }),

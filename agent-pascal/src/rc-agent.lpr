@@ -6,7 +6,7 @@ uses
   SysUtils, Classes, Windows, fpjson,
   uLog, uJx, uSettings, uJobs, uConn, uWs,
   uExec, uFs, uPs, uSysInfo, uShot,
-  uCua, uBrowser, uMedia, uMisc, uWatchdog, uTray, uAutoUpdate;
+  uCua, uBrowser, uMedia, uMisc, uWatchdog, uTray, uAutoUpdate, uAdmin;
 
 {$IFDEF EMBED_VERSION}
 {$R 'version.res'}
@@ -168,6 +168,14 @@ begin
   Jobs.Register('record.status', @RecordStatusJob);
   Jobs.Register('diagnose', @DiagnoseJob);
   Jobs.Register('settings', @SettingsJob);
+  Jobs.Register('printers.list', @PrintersListJob);
+  Jobs.Register('printers.jobs', @PrintersJobsJob);
+  Jobs.Register('printers.pause', @PrintersPauseJob);
+  Jobs.Register('printers.resume', @PrintersResumeJob);
+  Jobs.Register('printers.cancelJob', @PrintersCancelJob);
+  Jobs.Register('printers.setDefault', @PrintersSetDefaultJob);
+  Jobs.Register('printers.testPage', @PrintersTestPageJob);
+  Jobs.Register('software.list', @SoftwareListJob);
 
   ConnThread := TConnThread.Create(Conn);
 
