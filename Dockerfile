@@ -20,6 +20,10 @@
 # automaticamente al conectarse (OTA). Las builds legacy para Windows 7 SP1 /
 # 8 / 8.1 (net6, x64/x86) se compilan en la misma etapa y el hub las sirve en
 # /agent/legacy.exe y /agent/legacy-x86.exe (ver docs/OPERATIONS.md).
+# El agente Pascal (agent-pascal/, Free Pascal) se compila en su propia
+# etapa (cross-compile win64 con FPC + mingw) y el hub lo sirve en
+# /agent/pascal.exe (MRC_AGENT_PASCAL_PATH); su OTA usa el canal pascal*
+# del welcome, separado del .NET.
 
 # ---------------------------------------------------------------------------
 # 0a) helper Java del agente (lectura del árbol AWT de apps Swing)
@@ -65,6 +69,27 @@ RUN dotnet publish agent-dotnet -c Release -r win-x86 --self-contained true \
       -o /out/legacy-x86 -v q --nologo
 
 # ---------------------------------------------------------------------------
+# 0b) agente Windows (Pascal): agent-pascal/ con Free Pascal (cross win64)
+# ---------------------------------------------------------------------------
+# Mismos paquetes que el entorno de desarrollo (Debian + FPC 3.2.2): el
+# compilador, las units win64 (rtl/base/fcl/net) y el binutils mingw para
+# enlazar y para windres (el recurso VS_VERSIONINFO que el OTA verifica).
+# build.sh lee shared/version.ts para estampar la versión, igual que el
+# csproj .NET, y embebe el jar del helper AWT de la etapa java-builder.
+FROM debian:trixie-slim AS pascal-builder
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      fpc fp-units-win-rtl fp-units-win-base fp-units-win-fcl fp-units-win-net \
+      binutils-mingw-w64-x86-64 mingw-w64-x86-64-dev \
+ && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY agent-pascal ./agent-pascal
+COPY shared/version.ts ./shared/version.ts
+COPY --from=java-builder /out/mcp-awt-helper.jar ./agent-dotnet/java-helper/build/mcp-awt-helper.jar
+RUN cd agent-pascal && ./build.sh \
+ && mkdir -p /out && cp build/rc-agent-pascal.exe /out/rc-agent-pascal.exe
+
+# ---------------------------------------------------------------------------
 # 1) dependencias (capa cacheable: solo se invalida si cambian los manifests)
 # ---------------------------------------------------------------------------
 FROM oven/bun:1.4.3 AS deps
@@ -93,7 +118,8 @@ ENV NODE_ENV=production \
     MRC_LOG_LEVEL=info \
     MRC_AGENT_BINARY_PATH=/app/agent/rc-agent.exe \
     MRC_AGENT_BINARY_PATH_LEGACY=/app/agent/rc-agent-win7-x64.exe \
-    MRC_AGENT_BINARY_PATH_LEGACY_X86=/app/agent/rc-agent-win7-x86.exe
+    MRC_AGENT_BINARY_PATH_LEGACY_X86=/app/agent/rc-agent-win7-x86.exe \
+    MRC_AGENT_PASCAL_PATH=/app/agent/rc-agent-pascal.exe
 
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json tsconfig.json ./
@@ -101,10 +127,12 @@ COPY shared ./shared
 COPY server ./server
 # Binarios del agente (build cross-compilado en la etapa agent-builder):
 # net8 para Win10/11 y legacy net6 para Win7/8/8.1 (x64 y x86), servidos en
-# /agent/latest.exe, /agent/legacy.exe y /agent/legacy-x86.exe.
+# /agent/latest.exe, /agent/legacy.exe y /agent/legacy-x86.exe. El build
+# Pascal (etapa pascal-builder) se sirve en /agent/pascal.exe.
 COPY --from=agent-builder /out/rc-agent.exe /app/agent/rc-agent.exe
 COPY --from=agent-builder /out/legacy-x64/rc-agent.exe /app/agent/rc-agent-win7-x64.exe
 COPY --from=agent-builder /out/legacy-x86/rc-agent.exe /app/agent/rc-agent-win7-x86.exe
+COPY --from=pascal-builder /out/rc-agent-pascal.exe /app/agent/rc-agent-pascal.exe
 
 # Usuario sin privilegios; el directorio de datos es el único escribible.
 # /app/agent queda para el binario OTA si se monta o copia (opcional).

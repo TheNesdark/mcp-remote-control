@@ -29,4 +29,5 @@ bunfig.toml
 # (incluido el .csproj) debe entrar al contexto.
 agent-dotnet/bin
 agent-dotnet/obj
+agent-pascal/build
 dist
