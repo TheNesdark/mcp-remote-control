@@ -813,12 +813,67 @@ begin
   Result := FileExists(StartupLnkPath) or LegacyRunExists;
 end;
 
+{ Arguments for a fresh autostart shortcut: identity + hub from the given
+  values, plus the live --config/--log-file when this process has them,
+  so a logon launch reconnects exactly like the current launch. }
+function SettingsArgsForAutostart(const Name_, Server, Token: String): String;
+begin
+  Result := '--name ' + Name_ + ' --server ' + Server + ' --token ' + Token;
+  if Settings <> nil then
+  begin
+    if Settings.ConfigPath <> '' then
+      Result := Result + ' --config "' + Settings.ConfigPath + '"';
+    if Settings.LogFile <> '' then
+      Result := Result + ' --log-file "' + Settings.LogFile + '"';
+  end;
+end;
+
 procedure AutostartSetEnabled(Enabled: Boolean);
+var
+  Cmd, Target, Rest: String;
+  Q1, Q2: Integer;
+  Args: String;
 begin
   if Enabled then
   begin
-    if CreateStartupShortcut(ExePath, '', ExeDir) then
+    { Never clobber an existing shortcut's arguments: the settings job
+      calls SetCommand (full args) right before SetEnabled(True), and a
+      bare rewrite here would strip --name/--server/--token/--config
+      and break the next logon launch (found live on OBSTETRICIA). }
+    if FileExists(StartupLnkPath) then
+    begin
+      LegacyRunDelete;
+      Exit;
+    end;
+    if LegacyRunExists then
+    begin
+      { Convert the legacy Run command (quoted exe + args) as-is. }
+      Cmd := LegacyRunRead;
+      Target := '';
+      Rest := '';
+      if (Length(Cmd) > 1) and (Cmd[1] = '"') then
+      begin
+        Q2 := Pos('"', Copy(Cmd, 2, MaxInt));
+        if Q2 > 1 then
+        begin
+          Target := Copy(Cmd, 2, Q2 - 1);
+          Rest := Trim(Copy(Cmd, Q2 + 2, MaxInt));
+        end;
+      end;
+      if (Target <> '') and CreateStartupShortcut(Target, Rest,
+        ExtractFileDir(Target)) then
+        LegacyRunDelete;
+      Exit;
+    end;
+    if Settings <> nil then
+      Args := SettingsArgsForAutostart(Settings.Name, Settings.ServerUrl,
+        Settings.Token)
+    else
+      Args := '';
+    if CreateStartupShortcut(ExePath, Args, ExeDir) then
       LegacyRunDelete
+    else if Args <> '' then
+      LegacyRunWrite('"' + ExePath + '" ' + Args)
     else
       LegacyRunWrite('"' + ExePath + '"');
   end
@@ -833,7 +888,7 @@ function AutostartSetCommand(const Exe, Name_, Server, Token: String): Boolean;
 var
   Args: String;
 begin
-  Args := '--name ' + Name_ + ' --server ' + Server + ' --token ' + Token;
+  Args := SettingsArgsForAutostart(Name_, Server, Token);
   if CreateStartupShortcut(Exe, Args, ExtractFileDir(Exe)) then
   begin
     LegacyRunDelete;
