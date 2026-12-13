@@ -115,13 +115,17 @@ begin
     Result := WideString(P);
 end;
 
-{ TJSONString holding exactly this Unicode text. Feed fpjson UTF-8
-  bytes (the same shape the AWT paths produce): assigning via .Value
+{ TJSONString holding exactly this Unicode text, built the same way
+  the AWT paths build theirs: parse a JSON string literal from UTF-8
+  bytes. Direct construction (AnsiString or .Value assignment)
   round-trips through the system codepage on this FPC setup and
   mojibakes accented names. }
 function JStr(const WS: WideString): TJSONString;
+var
+  Raw: RawByteString;
 begin
-  Result := TJSONString.Create(String(UTF8Encode(WS)));
+  Raw := '"' + JsonEscapeUtf8(RawByteString(UTF8Encode(WS))) + '"';
+  Result := TJSONString(ParseJSONText(Raw));
 end;
 
 function SpoolFail(const Step: String): String;
