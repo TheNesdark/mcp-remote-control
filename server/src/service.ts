@@ -33,6 +33,8 @@ export const AGENT_BINARY_PATH = "/agent/latest.exe";
 export const AGENT_LEGACY_BINARY_PATH = "/agent/legacy.exe";
 /** Auto-update: legacy build for 32-bit Windows. */
 export const AGENT_LEGACY_BINARY_PATH_X86 = "/agent/legacy-x86.exe";
+/** Auto-update: Pascal build (agent-pascal, Free Pascal). */
+export const AGENT_PASCAL_BINARY_PATH = "/agent/pascal.exe";
 
 export interface Service {  server: Server<WsData>;
   hub: Hub;
@@ -123,6 +125,33 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
     "x86",
   );
 
+  // Pascal build (agent-pascal): same rules as above — hash only honoured
+  // when the hub actually serves the file; otherwise the agent verifies the
+  // stamped binary version instead.
+  const servesPascalBinary = Boolean(config.agentPascalBinaryPath);
+  let agentPascalBinarySha256 = servesPascalBinary ? config.agentPascalBinarySha256 : "";
+  if (servesPascalBinary && !agentPascalBinarySha256) {
+    try {
+      const buf = readFileSync(config.agentPascalBinaryPath);
+      agentPascalBinarySha256 = createHash("sha256").update(buf).digest("hex");
+      logger.info("computed pascal agent binary sha256 from file", {
+        path: config.agentPascalBinaryPath,
+        sha256: agentPascalBinarySha256,
+      });
+    } catch (err) {
+      logger.warn("could not read pascal agent binary for sha256", {
+        path: config.agentPascalBinaryPath,
+        error: String(err),
+      });
+    }
+  }
+  if (!servesPascalBinary && config.agentPascalBinarySha256) {
+    logger.warn(
+      "ignoring MRC_AGENT_PASCAL_BINARY_SHA256: the hub does not serve the pascal binary, so the hash cannot be verified",
+      { sha256: config.agentPascalBinarySha256 },
+    );
+  }
+
   const hub = new Hub({
     registry,
     audit,
@@ -153,6 +182,14 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
               : {}),
             ...(config.agentBinaryUncLegacyX86 ? { binaryUncLegacyX86: config.agentBinaryUncLegacyX86 } : {}),
             ...(agentBinarySha256LegacyX86 ? { binarySha256LegacyX86: agentBinarySha256LegacyX86 } : {}),
+            ...(servesPascalBinary || config.agentPascalBinaryUrl || config.agentPascalBinaryUnc
+              ? { pascalLatestVersion: config.agentLatestVersion }
+              : {}),
+            ...(servesPascalBinary || config.agentPascalBinaryUrl
+              ? { pascalBinaryUrl: config.agentPascalBinaryUrl || AGENT_PASCAL_BINARY_PATH }
+              : {}),
+            ...(config.agentPascalBinaryUnc ? { pascalBinaryUnc: config.agentPascalBinaryUnc } : {}),
+            ...(agentPascalBinarySha256 ? { pascalBinarySha256: agentPascalBinarySha256 } : {}),
           },
         }
       : {}),
@@ -230,6 +267,15 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
           headers: {
             "content-type": "application/octet-stream",
             "content-disposition": `attachment; filename="${basename(config.agentBinaryPathLegacyX86)}"`,
+          },
+        });
+      }
+      if (url.pathname === AGENT_PASCAL_BINARY_PATH && config.agentPascalBinaryPath) {
+        const file = Bun.file(config.agentPascalBinaryPath);
+        return new Response(file, {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename="${basename(config.agentPascalBinaryPath)}"`,
           },
         });
       }

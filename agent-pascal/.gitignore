@@ -2,5 +2,6 @@ build/
 src/*.ppu
 src/*.o
 src/helper.res
+src/version.res
 src/uVersion.inc
 src/*.a

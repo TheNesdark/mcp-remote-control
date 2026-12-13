@@ -34,6 +34,7 @@ type
     AgentId: String;
     HasAgentId: Boolean;
     Paused: Boolean;
+    NoAutoUpdate: Boolean;
     LogFile: String;
     UsingDefaultToken: Boolean;
     ConfigPath: String;
@@ -499,6 +500,9 @@ begin
   Settings.Token := Token_;
   Settings.AgentId := FirstNonEmpty([Args.Get('id'), FileId]);
   Settings.HasAgentId := Settings.AgentId <> '';
+  Settings.NoAutoUpdate := Args.FlagTrue('no-auto-update');
+  if LowerCase(EnvGet('MRC_NO_AUTO_UPDATE')) = '1' then
+    Settings.NoAutoUpdate := True;
   Settings.Paused := Args.FlagTrue('paused');
   if not Args.Has('paused') then
   begin

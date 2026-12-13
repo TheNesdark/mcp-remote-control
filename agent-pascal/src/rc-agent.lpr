@@ -6,7 +6,11 @@ uses
   SysUtils, Classes, Windows, fpjson,
   uLog, uJx, uSettings, uJobs, uConn, uWs,
   uExec, uFs, uPs, uSysInfo, uShot,
-  uCua, uBrowser, uMedia, uMisc, uWatchdog, uTray;
+  uCua, uBrowser, uMedia, uMisc, uWatchdog, uTray, uAutoUpdate;
+
+{$IFDEF EMBED_VERSION}
+{$R 'version.res'}
+{$ENDIF}
 
 {$I uVersion.inc}
 

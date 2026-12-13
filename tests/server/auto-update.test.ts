@@ -157,6 +157,91 @@ test("the legacy endpoint 404s when no legacy build is configured", async () => 
   expect(res.status).toBe(404);
 });
 
+test("a pascal agent gets the pascal channel only, never the .NET fields", async () => {
+  dir = mkdtempSync(join(tmpdir(), "mrc-au-pascal-"));
+  const dotnetBinary = join(dir, "rc-agent.exe");
+  const pascalBinary = join(dir, "rc-agent-pascal.exe");
+  await Bun.write(dotnetBinary, "fake-net8-binary");
+  await Bun.write(pascalBinary, "fake-pascal-binary");
+
+  const svc = startWith({
+    agentLatestVersion: "1.2.3",
+    agentBinaryPath: dotnetBinary,
+    agentBinaryUnc: "\\\\192.168.1.191\\Hermes\\rc-agent.exe",
+    agentPascalBinaryPath: pascalBinary,
+    agentPascalBinaryUnc: "\\\\192.168.1.191\\Hermes\\rc-agent-pascal.exe",
+  });
+
+  agent = new FakeAgent({ url: svc.wsUrl, token: TOKEN, name: "AU-P1", build: "pascal", onLog: () => {} });
+  const welcome = await agent.start();
+  expect(welcome.pascalLatestVersion).toBe("1.2.3");
+  expect(welcome.pascalBinaryUrl).toBe("/agent/pascal.exe");
+  expect(welcome.pascalBinaryUnc).toBe("\\\\192.168.1.191\\Hermes\\rc-agent-pascal.exe");
+  expect(welcome.pascalBinarySha256).toBe(
+    createHash("sha256").update("fake-pascal-binary").digest("hex"),
+  );
+  // The .NET channel must not leak into a pascal welcome.
+  expect(welcome.latestAgentVersion).toBeUndefined();
+  expect(welcome.agentBinaryUrl).toBeUndefined();
+  expect(welcome.agentBinaryUnc).toBeUndefined();
+  expect(welcome.agentBinarySha256).toBeUndefined();
+
+  // and the hub really serves the pascal binary
+  const res = await fetch(`http://127.0.0.1:${svc.port}/agent/pascal.exe`);
+  expect(res.status).toBe(200);
+  expect(await res.text()).toBe("fake-pascal-binary");
+});
+
+test("a .NET agent never sees the pascal fields", async () => {
+  dir = mkdtempSync(join(tmpdir(), "mrc-au-pascal2-"));
+  const pascalBinary = join(dir, "rc-agent-pascal.exe");
+  await Bun.write(pascalBinary, "fake-pascal-binary");
+
+  const svc = startWith({
+    agentLatestVersion: "1.2.3",
+    agentPascalBinaryPath: pascalBinary,
+    agentPascalBinaryUnc: "\\\\192.168.1.191\\Hermes\\rc-agent-pascal.exe",
+  });
+
+  agent = new FakeAgent({ url: svc.wsUrl, token: TOKEN, name: "AU-P2", onLog: () => {} });
+  const welcome = await agent.start();
+  expect(welcome.latestAgentVersion).toBe("1.2.3");
+  expect(welcome.pascalLatestVersion).toBeUndefined();
+  expect(welcome.pascalBinaryUrl).toBeUndefined();
+  expect(welcome.pascalBinaryUnc).toBeUndefined();
+  expect(welcome.pascalBinarySha256).toBeUndefined();
+});
+
+test("a {version} placeholder in the pascal UNC is filled with the announced version", async () => {
+  const svc = startWith({
+    agentLatestVersion: "1.0.9",
+    agentPascalBinaryUnc: "\\\\192.168.1.191\\Hermes\\rc-agent-pascal-{version}.exe",
+  });
+  agent = new FakeAgent({ url: svc.wsUrl, token: TOKEN, name: "AU-P3", build: "pascal", onLog: () => {} });
+  const welcome = await agent.start();
+  expect(welcome.pascalLatestVersion).toBe("1.0.9");
+  expect(welcome.pascalBinaryUnc).toBe("\\\\192.168.1.191\\Hermes\\rc-agent-pascal-1.0.9.exe");
+  // UNC-only publish: no HTTP endpoint is advertised.
+  expect(welcome.pascalBinaryUrl).toBeUndefined();
+});
+
+test("the pascal sha256 is ignored when the hub does not serve the binary", async () => {
+  const svc = startWith({
+    agentLatestVersion: "1.0.9",
+    agentPascalBinaryUnc: "\\\\192.168.1.191\\Hermes\\rc-agent-pascal.exe",
+    agentPascalBinarySha256: "a".repeat(64),
+  });
+  agent = new FakeAgent({ url: svc.wsUrl, token: TOKEN, name: "AU-P4", build: "pascal", onLog: () => {} });
+  const welcome = await agent.start();
+  expect(welcome.pascalBinarySha256).toBeUndefined();
+});
+
+test("the pascal endpoint 404s when no pascal build is configured", async () => {
+  const svc = startWith({});
+  const res = await fetch(`http://127.0.0.1:${svc.port}/agent/pascal.exe`);
+  expect(res.status).toBe(404);
+});
+
 test("a {version} placeholder in the legacy UNC is filled with the announced version", async () => {
   const svc = startWith({
     agentLatestVersion: "1.0.9",

@@ -26,6 +26,47 @@ if [ -z "$PPC" ]; then
 fi
 echo "==> compiler: $PPC"
 
+# --- VS_VERSIONINFO resource: OTA verifies the stamped file version ---
+# The version comes from the same $VERSION above (uVersion.inc), so a test
+# build (0.0.1) also stamps 0.0.1 into the binary metadata.
+VERSION_FLAGS=()
+IFS='.' read -r V1 V2 V3 <<< "$VERSION"
+mkdir -p build
+cat > build/version.rc <<EOF
+#include <winver.h>
+VS_VERSIONINFO VERSIONINFO
+FILEVERSION $V1,$V2,$V3,0
+PRODUCTVERSION $V1,$V2,$V3,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileVersion", "$VERSION.0"
+            VALUE "ProductVersion", "$VERSION"
+            VALUE "FileDescription", "mcp-remote-control agent (Pascal)"
+            VALUE "ProductName", "mcp-remote-control"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+EOF
+if command -v x86_64-w64-mingw32-windres >/dev/null 2>&1; then
+  x86_64-w64-mingw32-windres build/version.rc -O coff -o src/version.res
+  VERSION_FLAGS=(-dEMBED_VERSION)
+  echo "==> version resource embedded (src/version.res, $VERSION)"
+else
+  echo "!! windres not found: building without VS_VERSIONINFO (OTA file-version check fails closed)"
+fi
+
 # --- embed the Java AWT helper jar as an RCDATA resource (id 1000) ---
 EMBED_FLAGS=()
 if [ -f ../agent-dotnet/java-helper/build/mcp-awt-helper.jar ]; then
@@ -47,9 +88,9 @@ mkdir -p build
 rm -f src/*.ppu src/*.o
 
 echo "==> building win64"
-"$PPC" -TWin64 -Px86_64 -WG -O2 -Fu./src "${EMBED_FLAGS[@]}" -obuild/rc-agent-pascal.exe src/rc-agent.lpr || {
+"$PPC" -TWin64 -Px86_64 -WG -O2 -Fu./src "${EMBED_FLAGS[@]}" "${VERSION_FLAGS[@]}" -obuild/rc-agent-pascal.exe src/rc-agent.lpr || {
   # fall back to the raw ppcx64 binary path used on Debian multiarch
-  /usr/lib/x86_64-linux-gnu/fpc/3.2.2/ppcx64 -TWin64 -Px86_64 -WG -O2 -Fu./src "${EMBED_FLAGS[@]}" -obuild/rc-agent-pascal.exe src/rc-agent.lpr
+  /usr/lib/x86_64-linux-gnu/fpc/3.2.2/ppcx64 -TWin64 -Px86_64 -WG -O2 -Fu./src "${EMBED_FLAGS[@]}" "${VERSION_FLAGS[@]}" -obuild/rc-agent-pascal.exe src/rc-agent.lpr
 }
 ls -la build/rc-agent-pascal.exe
 
@@ -58,11 +99,16 @@ if ls /usr/lib/x86_64-linux-gnu/fpc/*/units/i386-win32/rtl/system.ppu >/dev/null
   echo "==> building win32"
   rm -f src/*.ppu src/*.o
   EMBED32=()
+  VFLAGS32=()
   if [ -f src/helper.res ] && command -v i686-w64-mingw32-windres >/dev/null 2>&1; then
     i686-w64-mingw32-windres build/helper.rc -O coff -o src/helper.res
     EMBED32=(-dEMBED_HELPER)
   fi
-  "$PPC" -TWin32 -Pi386 -WG -O2 -Fu./src "${EMBED32[@]}" -obuild/rc-agent-pascal-win32.exe src/rc-agent.lpr || \
+  if command -v i686-w64-mingw32-windres >/dev/null 2>&1; then
+    i686-w64-mingw32-windres build/version.rc -O coff -o src/version.res
+    VFLAGS32=(-dEMBED_VERSION)
+  fi
+  "$PPC" -TWin32 -Pi386 -WG -O2 -Fu./src "${EMBED32[@]}" "${VFLAGS32[@]}" -obuild/rc-agent-pascal-win32.exe src/rc-agent.lpr || \
     echo "!! win32 build failed (continuing with win64 only)"
   ls -la build/rc-agent-pascal-win32.exe 2>/dev/null || true
 else

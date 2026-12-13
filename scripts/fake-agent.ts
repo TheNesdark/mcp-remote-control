@@ -35,6 +35,8 @@ export interface FakeAgentOptions {
   host?: string;
   os?: string;
   version?: string;
+  /** Implementation build announced in hello (absent = .NET agent). */
+  build?: "dotnet" | "pascal";
   tags?: string[];
   caps?: string[];
   paused?: boolean;
@@ -113,6 +115,7 @@ export class FakeAgent {
           host: this.opts.host ?? "fake-host",
           os: this.opts.os ?? "Linux (fake agent)",
           version: this.opts.version ?? "0.0.0",
+          ...(this.opts.build ? { build: this.opts.build } : {}),
           tags: this.opts.tags ?? [],
           caps: this.opts.caps ?? ["exec", "fs", "ps", "screenshot", "info", "restart", "stream"],
           paused: this.opts.paused ?? false,

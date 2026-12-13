@@ -71,6 +71,15 @@ export interface ServerConfig {
   agentBinaryUncLegacyX86: string;
   agentBinarySha256LegacyX86: string;
   agentBinaryPathLegacyX86: string;
+  /**
+   * Pascal build (agent-pascal) auto-update: binary served at
+   * /agent/pascal.exe when a local file is configured/found, plus the
+   * URL/UNC/sha overrides. Announced only to `build: "pascal"` agents.
+   */
+  agentPascalBinaryPath: string;
+  agentPascalBinaryUrl: string;
+  agentPascalBinaryUnc: string;
+  agentPascalBinarySha256: string;
   /** TLS material for both faces (MRC_TLS_CERT/MRC_TLS_KEY); ws://+http:// when unset. */
   tlsCertPath: string;
   tlsKeyPath: string;
@@ -173,6 +182,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     agentBinarySha256LegacyX86: env.MRC_AGENT_BINARY_SHA256_LEGACY_X86?.trim().toLowerCase() ?? "",
     agentBinaryPathLegacyX86:
       env.MRC_AGENT_BINARY_PATH_LEGACY_X86?.trim() || existingAgentBinary(dataDir, "rc-agent-win7-x86.exe"),
+    agentPascalBinaryPath:
+      env.MRC_AGENT_PASCAL_PATH?.trim() || existingAgentBinary(dataDir, "rc-agent-pascal.exe"),
+    agentPascalBinaryUrl: env.MRC_AGENT_PASCAL_BINARY_URL?.trim() ?? "",
+    agentPascalBinaryUnc: env.MRC_AGENT_PASCAL_BINARY_UNC?.trim() ?? "",
+    agentPascalBinarySha256: env.MRC_AGENT_PASCAL_BINARY_SHA256?.trim().toLowerCase() ?? "",
     tlsCertPath: env.MRC_TLS_CERT?.trim() ?? "",
     tlsKeyPath: env.MRC_TLS_KEY?.trim() ?? "",
     logLevel,

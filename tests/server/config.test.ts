@@ -84,6 +84,38 @@ test("the legacy build has its own auto-update settings", () => {
   expect(config.agentBinaryPathLegacyX86).toBe("/opt/rc-agent-legacy-x86.exe");
 });
 
+test("the pascal binary is auto-detected next to the data directory", () => {
+  const root = mkdtempSync(join(tmpdir(), "mrc-cfg-pascal-"));
+  const dataDir = join(root, "server", "data");
+  mkdirSync(join(root, "agent"), { recursive: true });
+  mkdirSync(dataDir, { recursive: true });
+  const binary = join(root, "agent", "rc-agent-pascal.exe");
+  writeFileSync(binary, "fake-pascal-agent");
+
+  expect(loadConfig({ MRC_DATA_DIR: dataDir }).agentPascalBinaryPath).toBe(binary);
+});
+
+test("the pascal build has its own auto-update settings", () => {
+  const config = loadConfig({
+    MRC_AGENT_PASCAL_BINARY_URL: "https://cdn.example/rc-agent-pascal.exe",
+    MRC_AGENT_PASCAL_BINARY_UNC: "\\\\share\\Hermes\\rc-agent-pascal.exe",
+    MRC_AGENT_PASCAL_BINARY_SHA256: "EF".repeat(32),
+    MRC_AGENT_PASCAL_PATH: "/opt/rc-agent-pascal.exe",
+  });
+  expect(config.agentPascalBinaryUrl).toBe("https://cdn.example/rc-agent-pascal.exe");
+  expect(config.agentPascalBinaryUnc).toBe("\\\\share\\Hermes\\rc-agent-pascal.exe");
+  expect(config.agentPascalBinarySha256).toBe("ef".repeat(32));
+  expect(config.agentPascalBinaryPath).toBe("/opt/rc-agent-pascal.exe");
+});
+
+test("pascal auto-update is off by default", () => {
+  const config = loadConfig({});
+  expect(config.agentPascalBinaryUrl).toBe("");
+  expect(config.agentPascalBinaryUnc).toBe("");
+  expect(config.agentPascalBinarySha256).toBe("");
+  expect(config.agentPascalBinaryPath).toBe("");
+});
+
 test("legacy auto-update is off by default", () => {
   const config = loadConfig({});
   expect(config.agentBinaryUrlLegacy).toBe("");

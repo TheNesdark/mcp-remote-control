@@ -238,6 +238,8 @@ export const HelloMsg = z.object({
   host: z.string().min(1),
   os: z.string().min(1),
   version: z.string().min(1),
+  /** Which implementation this build is (absent = the .NET agent). */
+  build: z.enum(["dotnet", "pascal"]).optional(),
   tags: z.array(z.string()).default([]),
   caps: z.array(z.string()).default([]),
   paused: z.boolean().default(false),
@@ -351,6 +353,15 @@ export const WelcomeMsg = z.object({
   agentBinaryUrlLegacyX86: z.string().min(1).optional(),
   agentBinaryUncLegacyX86: z.string().min(1).optional(),
   agentBinarySha256LegacyX86: z.string().min(1).optional(),
+  /**
+   * Pascal build (agent-pascal, Free Pascal) equivalents. Only sent to
+   * agents whose hello carries `build: "pascal"`; .NET agents never see
+   * them (and vice versa), so the two fleets update from their own source.
+   */
+  pascalLatestVersion: z.string().min(1).optional(),
+  pascalBinaryUrl: z.string().min(1).optional(),
+  pascalBinaryUnc: z.string().min(1).optional(),
+  pascalBinarySha256: z.string().min(1).optional(),
 });
 
 export const JobRequestMsg = z.object({

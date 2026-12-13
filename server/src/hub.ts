@@ -190,6 +190,11 @@ export interface HubOptions {
     binaryUrlLegacyX86?: string;
     binaryUncLegacyX86?: string;
     binarySha256LegacyX86?: string;
+    /** Pascal build (agent-pascal): announced only to build:"pascal" agents. */
+    pascalLatestVersion?: string;
+    pascalBinaryUrl?: string;
+    pascalBinaryUnc?: string;
+    pascalBinarySha256?: string;
   };
   /** Finished async jobs kept for agent_jobs status/list (default 100). */
   maxRetainedJobs?: number;
@@ -468,25 +473,48 @@ export class Hub {
       agentId: record.agentId,
       serverTime: Date.now(),
       heartbeatIntervalMs: this.opts.heartbeatIntervalMs,
-      ...(this.opts.update?.latestVersion ? { latestAgentVersion: this.opts.update.latestVersion } : {}),
-      ...(this.opts.update?.binaryUrl ? { agentBinaryUrl: this.opts.update.binaryUrl } : {}),
-      ...(this.opts.update?.binaryUnc
+      // Pascal agents get their own update channel; .NET agents (the default
+      // when `build` is absent) keep receiving the fields below unchanged.
+      ...(hello.build === "pascal"
+        ? {
+            ...(this.opts.update?.pascalLatestVersion
+              ? { pascalLatestVersion: this.opts.update.pascalLatestVersion }
+              : {}),
+            ...(this.opts.update?.pascalBinaryUrl ? { pascalBinaryUrl: this.opts.update.pascalBinaryUrl } : {}),
+            ...(this.opts.update?.pascalBinaryUnc
+              ? {
+                  pascalBinaryUnc: this.opts.update.pascalBinaryUnc.replace(
+                    "{version}",
+                    this.opts.update.pascalLatestVersion ?? "",
+                  ),
+                }
+              : {}),
+            ...(this.opts.update?.pascalBinarySha256
+              ? { pascalBinarySha256: this.opts.update.pascalBinarySha256 }
+              : {}),
+          }
+        : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.latestVersion
+        ? { latestAgentVersion: this.opts.update.latestVersion }
+        : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.binaryUrl ? { agentBinaryUrl: this.opts.update.binaryUrl } : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.binaryUnc
         ? { agentBinaryUnc: this.opts.update.binaryUnc.replace("{version}", this.opts.update.latestVersion ?? "") }
         : {}),
-      ...(this.opts.update?.binarySha256 ? { agentBinarySha256: this.opts.update.binarySha256 } : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.binarySha256 ? { agentBinarySha256: this.opts.update.binarySha256 } : {}),
       // Legacy agents (Windows 7/8/8.1, net6) ignore the net8 binary above and
       // update only from their own advertised source.
-      ...(this.opts.update?.binaryUrlLegacy ? { agentBinaryUrlLegacy: this.opts.update.binaryUrlLegacy } : {}),
-      ...(this.opts.update?.binaryUncLegacy
+      ...(hello.build !== "pascal" && this.opts.update?.binaryUrlLegacy ? { agentBinaryUrlLegacy: this.opts.update.binaryUrlLegacy } : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.binaryUncLegacy
         ? { agentBinaryUncLegacy: this.opts.update.binaryUncLegacy.replace("{version}", this.opts.update.latestVersion ?? "") }
         : {}),
-      ...(this.opts.update?.binarySha256Legacy ? { agentBinarySha256Legacy: this.opts.update.binarySha256Legacy } : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.binarySha256Legacy ? { agentBinarySha256Legacy: this.opts.update.binarySha256Legacy } : {}),
       // 32-bit legacy Windows: the x64 exe cannot start there.
-      ...(this.opts.update?.binaryUrlLegacyX86 ? { agentBinaryUrlLegacyX86: this.opts.update.binaryUrlLegacyX86 } : {}),
-      ...(this.opts.update?.binaryUncLegacyX86
+      ...(hello.build !== "pascal" && this.opts.update?.binaryUrlLegacyX86 ? { agentBinaryUrlLegacyX86: this.opts.update.binaryUrlLegacyX86 } : {}),
+      ...(hello.build !== "pascal" && this.opts.update?.binaryUncLegacyX86
         ? { agentBinaryUncLegacyX86: this.opts.update.binaryUncLegacyX86.replace("{version}", this.opts.update.latestVersion ?? "") }
         : {}),
-      ...(this.opts.update?.binarySha256LegacyX86
+      ...(hello.build !== "pascal" && this.opts.update?.binarySha256LegacyX86
         ? { agentBinarySha256LegacyX86: this.opts.update.binarySha256LegacyX86 }
         : {}),
     });

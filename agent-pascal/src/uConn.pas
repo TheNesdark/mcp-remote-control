@@ -1,8 +1,8 @@
 {$mode objfpc}{$H+}
 { Hub connection: hello/welcome handshake, heartbeat, job + stream
-  dispatch, reconnect with backoff. Mirrors AgentConnection.cs except
-  that OTA auto-update is intentionally ignored (the hub publishes .NET
-  binaries; the Pascal agent is deployed manually). }
+  dispatch, reconnect with backoff. Mirrors AgentConnection.cs. The hello
+  carries build:"pascal" so the hub answers with the pascal* OTA fields
+  (handled by uAutoUpdate), never the .NET ones. }
 unit uConn;
 
 interface
@@ -70,7 +70,7 @@ type
 implementation
 
 uses
-  uLog, uSettings, uJx, jsonparser;
+  uLog, uSettings, uJx, jsonparser, uAutoUpdate;
 
 {$I uVersion.inc}
 
@@ -257,8 +257,11 @@ begin
       StartHeartbeat(Interval);
       LogInfo('welcomed', '{"agentId":"' + JsonEscape(NewId) + '"}');
       if Assigned(OnWelcome) then OnWelcome(NewId);
-      if JHas(Root, 'latestAgentVersion') then
-        LogInfo('pascal build: OTA fields in welcome are ignored (no .NET auto-update)');
+      AutoUpdateSchedule(
+        JS_Str(Root, 'pascalLatestVersion', ''),
+        JS_Str(Root, 'pascalBinaryUnc', ''),
+        JS_Str(Root, 'pascalBinaryUrl', ''),
+        JS_Str(Root, 'pascalBinarySha256', ''));
     end
     else if Typ = 'job.request' then
     begin
@@ -380,6 +383,7 @@ begin
     OSVer := OsVersionString;
     Hello.Elements['os'] := TJSONString.Create('Windows_NT ' + OSVer);
     Hello.Elements['version'] := TJSONString.Create(PASCAL_VERSION);
+    Hello.Elements['build'] := TJSONString.Create('pascal');
     Tags := TJSONArray.Create;
     for I := 0 to Settings.Tags.Count - 1 do Tags.Add(Settings.Tags[I]);
     Hello.Elements['tags'] := Tags;
