@@ -109,6 +109,25 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
               : {}),
             ...(config.agentPascalBinaryUnc ? { pascalBinaryUnc: config.agentPascalBinaryUnc } : {}),
             ...(agentPascalBinarySha256 ? { pascalBinarySha256: agentPascalBinarySha256 } : {}),
+            // Migration: announce the same Pascal binary to legacy (.NET)
+            // hellos through the classic update fields so a .NET agent
+            // replaces itself with Pascal via its own OTA. The Legacy
+            // variants point at the same x64 binary (no X86 variant).
+            ...(servesPascalBinary || config.agentPascalBinaryUrl || config.agentPascalBinaryUnc
+              ? { latestVersion: config.agentLatestVersion }
+              : {}),
+            ...(servesPascalBinary || config.agentPascalBinaryUrl
+              ? {
+                  binaryUrl: config.agentPascalBinaryUrl || AGENT_PASCAL_BINARY_PATH,
+                  binaryUrlLegacy: config.agentPascalBinaryUrl || AGENT_PASCAL_BINARY_PATH,
+                }
+              : {}),
+            ...(config.agentPascalBinaryUnc
+              ? { binaryUnc: config.agentPascalBinaryUnc, binaryUncLegacy: config.agentPascalBinaryUnc }
+              : {}),
+            ...(agentPascalBinarySha256
+              ? { binarySha256: agentPascalBinarySha256, binarySha256Legacy: agentPascalBinarySha256 }
+              : {}),
           },
         }
       : {}),

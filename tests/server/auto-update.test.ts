@@ -53,6 +53,10 @@ test("a pascal agent gets the pascal channel and the hub serves the binary", asy
   expect(welcome.pascalBinarySha256).toBe(
     createHash("sha256").update("fake-pascal-binary").digest("hex"),
   );
+  // Pascal hellos do not receive the legacy migration fields.
+  expect(welcome.latestAgentVersion).toBeUndefined();
+  expect(welcome.agentBinaryUrl).toBeUndefined();
+  expect(welcome.agentBinaryUrlLegacy).toBeUndefined();
 
   // and the hub really serves the pascal binary
   const res = await fetch(`http://127.0.0.1:${svc.port}/agent/pascal.exe`);
@@ -60,7 +64,7 @@ test("a pascal agent gets the pascal channel and the hub serves the binary", asy
   expect(await res.text()).toBe("fake-pascal-binary");
 });
 
-test("a legacy hello (no build) gets no update fields", async () => {
+test("a legacy hello (no build) gets the migration source: the pascal binary via the classic fields", async () => {
   dir = mkdtempSync(join(tmpdir(), "mrc-au-pascal2-"));
   const pascalBinary = join(dir, "rc-agent-pascal.exe");
   await Bun.write(pascalBinary, "fake-pascal-binary");
@@ -77,6 +81,20 @@ test("a legacy hello (no build) gets no update fields", async () => {
   expect(welcome.pascalBinaryUrl).toBeUndefined();
   expect(welcome.pascalBinaryUnc).toBeUndefined();
   expect(welcome.pascalBinarySha256).toBeUndefined();
+  // Migration: the classic fields point at the Pascal binary so a .NET
+  // agent replaces itself via its own OTA (also for the net6/x64 legacy
+  // build, through the Legacy variants).
+  expect(welcome.latestAgentVersion).toBe("1.2.3");
+  expect(welcome.agentBinaryUrl).toBe("/agent/pascal.exe");
+  expect(welcome.agentBinaryUnc).toBe("\\\\192.168.1.191\\Hermes\\rc-agent-pascal.exe");
+  expect(welcome.agentBinarySha256).toBe(
+    createHash("sha256").update("fake-pascal-binary").digest("hex"),
+  );
+  expect(welcome.agentBinaryUrlLegacy).toBe("/agent/pascal.exe");
+  expect(welcome.agentBinaryUncLegacy).toBe("\\\\192.168.1.191\\Hermes\\rc-agent-pascal.exe");
+  expect(welcome.agentBinarySha256Legacy).toBe(
+    createHash("sha256").update("fake-pascal-binary").digest("hex"),
+  );
 });
 
 test("a {version} placeholder in the pascal UNC is filled with the announced version", async () => {

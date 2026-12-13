@@ -179,15 +179,25 @@ export interface HubOptions {
   /** Max accepted jobs per agent in a rolling 60s window (rate_limited above). */
   maxJobsPerMinute: number;
   /**
-   * Auto-update (Pascal only): newest published Pascal build, announced
-   * in `welcome` only to build:"pascal" agents. Legacy hellos without a
-   * build are still accepted for job traffic but receive no update fields.
+   * Auto-update (Pascal only): newest published Pascal build. Announced
+   * in `welcome` through the pascal* fields to build:"pascal" agents, and
+   * through the classic fields to legacy (.NET) hellos as a migration
+   * source, so a .NET agent replaces itself with the Pascal binary via
+   * its own OTA. The *Legacy migration fields carry the same binary for
+   * net6/x64 agents (no X86 variant: the Pascal build is 64-bit only).
    */
   update?: {
     pascalLatestVersion?: string;
     pascalBinaryUrl?: string;
     pascalBinaryUnc?: string;
     pascalBinarySha256?: string;
+    latestVersion?: string;
+    binaryUrl?: string;
+    binaryUnc?: string;
+    binarySha256?: string;
+    binaryUrlLegacy?: string;
+    binaryUncLegacy?: string;
+    binarySha256Legacy?: string;
   };
   /** Finished async jobs kept for agent_jobs status/list (default 100). */
   maxRetainedJobs?: number;
@@ -466,8 +476,9 @@ export class Hub {
       agentId: record.agentId,
       serverTime: Date.now(),
       heartbeatIntervalMs: this.opts.heartbeatIntervalMs,
-      // Pascal-only update channel: announced only to build:"pascal"
-      // agents. Legacy hellos (no build) get no update fields at all.
+      // Pascal update channel for build:"pascal" agents; legacy (.NET)
+      // hellos instead get the migration source (the same Pascal binary
+      // through the classic fields) so they replace themselves via OTA.
       ...(hello.build === "pascal"
         ? {
             ...(this.opts.update?.pascalLatestVersion
@@ -484,6 +495,37 @@ export class Hub {
               : {}),
             ...(this.opts.update?.pascalBinarySha256
               ? { pascalBinarySha256: this.opts.update.pascalBinarySha256 }
+              : {}),
+          }
+        : {}),
+      ...(hello.build !== "pascal"
+        ? {
+            ...(this.opts.update?.latestVersion
+              ? { latestAgentVersion: this.opts.update.latestVersion }
+              : {}),
+            ...(this.opts.update?.binaryUrl ? { agentBinaryUrl: this.opts.update.binaryUrl } : {}),
+            ...(this.opts.update?.binaryUnc
+              ? {
+                  agentBinaryUnc: this.opts.update.binaryUnc.replace(
+                    "{version}",
+                    this.opts.update.latestVersion ?? "",
+                  ),
+                }
+              : {}),
+            ...(this.opts.update?.binarySha256 ? { agentBinarySha256: this.opts.update.binarySha256 } : {}),
+            ...(this.opts.update?.binaryUrlLegacy
+              ? { agentBinaryUrlLegacy: this.opts.update.binaryUrlLegacy }
+              : {}),
+            ...(this.opts.update?.binaryUncLegacy
+              ? {
+                  agentBinaryUncLegacy: this.opts.update.binaryUncLegacy.replace(
+                    "{version}",
+                    this.opts.update.latestVersion ?? "",
+                  ),
+                }
+              : {}),
+            ...(this.opts.update?.binarySha256Legacy
+              ? { agentBinarySha256Legacy: this.opts.update.binarySha256Legacy }
               : {}),
           }
         : {}),

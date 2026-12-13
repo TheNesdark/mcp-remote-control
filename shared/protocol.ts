@@ -329,6 +329,21 @@ export const WelcomeMsg = z.object({
   serverTime: z.number(),
   heartbeatIntervalMs: z.number().int().positive(),
   /**
+   * Migration source for legacy (.NET) hellos: the SAME published Pascal
+   * binary, announced through the classic fields so a .NET agent replaces
+   * itself with the Pascal build via its own OTA (download, sha256 and
+   * stamped-version verification, swap, relaunch). The *Legacy variants
+   * carry it too for net6/x64 agents; there is deliberately no *X86
+   * variant because the Pascal binary is 64-bit only.
+   */
+  latestAgentVersion: z.string().min(1).optional(),
+  agentBinaryUrl: z.string().min(1).optional(),
+  agentBinaryUnc: z.string().min(1).optional(),
+  agentBinarySha256: z.string().min(1).optional(),
+  agentBinaryUrlLegacy: z.string().min(1).optional(),
+  agentBinaryUncLegacy: z.string().min(1).optional(),
+  agentBinarySha256Legacy: z.string().min(1).optional(),
+  /**
    * Pascal build (agent-pascal, Free Pascal) auto-update source. Only
    * sent to agents whose hello carries `build: "pascal"`. The URL may be
    * a Windows UNC path instead (agents on the same LAN as the share copy
