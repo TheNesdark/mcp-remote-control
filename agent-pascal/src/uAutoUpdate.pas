@@ -147,7 +147,7 @@ var
   O: TJSONObject;
 begin
   Result := False;
-  Path := LocalDir + 'auto-update-attempts.json';
+  Path := IncludeTrailingPathDelimiter(LocalDir) + 'auto-update-attempts.json';
   StateVersion := '';
   Count := 0;
   try
@@ -418,7 +418,7 @@ begin
   if ExecPath = '' then Exit;
   { Stage on the LOCAL disk, never next to a network-launched exe. }
   ExeName := ChangeFileExt(ExtractFileName(ExecPath), '');
-  Staged := LocalDir + ExeName + '.new.exe';
+  Staged := IncludeTrailingPathDelimiter(LocalDir) + ExeName + '.new.exe';
   Scratch := Staged + '.src';
 
   HaveBytes := False;
