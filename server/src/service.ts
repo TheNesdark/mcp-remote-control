@@ -213,6 +213,10 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
   const server = Bun.serve<WsData>({
     hostname: config.host,
     port: config.port,
+    // Bun's default idleTimeout (10s) resets sockets whose handler awaits
+    // longer than that; the binary/stream routes can legitimately take
+    // longer, so keep them open well past the max job timeout (115s).
+    idleTimeout: 180,
     tls: tlsOptions(config),
     fetch(req, srv) {
       const url = new URL(req.url);
@@ -328,6 +332,10 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
     mcpServer = Bun.serve({
       hostname: config.host,
       port: config.mcpHttpPort,
+      // Tool calls await agent jobs (default 30s, up to 115s per tool).
+      // Bun's default idleTimeout (10s) reset the socket mid-job, which
+      // clients see as ECONNRESET even though the job completed fine.
+      idleTimeout: 180,
       tls: tlsOptions(config),
       fetch(req) {
         const url = new URL(req.url);
