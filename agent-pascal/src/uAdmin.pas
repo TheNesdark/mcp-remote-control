@@ -115,17 +115,18 @@ begin
     Result := WideString(P);
 end;
 
-{ TJSONString holding exactly this Unicode text, built the same way
-  the AWT paths build theirs: parse a JSON string literal from UTF-8
-  bytes. Direct construction (AnsiString or .Value assignment)
-  round-trips through the system codepage on this FPC setup and
-  mojibakes accented names. }
-function JStr(const WS: WideString): TJSONString;
-var
-  Raw: RawByteString;
+{ Quoted JSON string for a Unicode value, escaped straight to wire
+  UTF-8. (Building these outputs through fpjson TJSONString minted
+  mojibake on this FPC/codepage setup in three different ways; manual
+  JSON here is exact.) }
+function JQ(const WS: WideString): RawByteString;
 begin
-  Raw := '"' + JsonEscapeUtf8(RawByteString(UTF8Encode(WS))) + '"';
-  Result := TJSONString(ParseJSONText(Raw));
+  Result := '"' + JsonEscapeUtf8(RawByteString(UTF8Encode(WS))) + '"';
+end;
+
+function JB(B: Boolean): String;
+begin
+  if B then Result := 'true' else Result := 'false';
 end;
 
 function SpoolFail(const Step: String): String;
@@ -189,9 +190,8 @@ var
   Info: PPrinterInfo2WArray;
   I, J: Integer;
   DefName: WideString;
-  Arr, Texts: TJSONArray;
-  Entry: TJSONObject;
-  Root, Meta: TJSONObject;
+  Raw: RawByteString;
+  Meta: TJSONObject;
   S: TStringList;
 begin
   Needed := 0;
@@ -213,43 +213,41 @@ begin
     end;
     DefName := DefaultPrinterName;
     Info := PPrinterInfo2WArray(Buf);
-    Arr := TJSONArray.Create;
+    Raw := '{"total":' + IntToStr(Integer(Count)) + ',"default":';
+    if DefName <> '' then
+      Raw := Raw + JQ(DefName)
+    else
+      Raw := Raw + 'null';
+    Raw := Raw + ',"printers":[';
     for I := 0 to Integer(Count) - 1 do
     begin
-      Entry := TJSONObject.Create;
-      Entry.Elements['name'] := JStr(W2U(Info^[I].pPrinterName));
-      Entry.Elements['port'] := JStr(W2U(Info^[I].pPortName));
-      Entry.Elements['driver'] := JStr(W2U(Info^[I].pDriverName));
-      Entry.Elements['location'] := JStr(W2U(Info^[I].pLocation));
-      Entry.Elements['comment'] := JStr(W2U(Info^[I].pComment));
-      Entry.Elements['server'] := JStr(W2U(Info^[I].pServerName));
-      Entry.Elements['shared'] := TJSONBoolean.Create(
-        (Info^[I].Attributes and PRINTER_ATTRIBUTE_SHARED) <> 0);
-      Entry.Elements['network'] := TJSONBoolean.Create(
-        (Info^[I].Attributes and PRINTER_ATTRIBUTE_NETWORK) <> 0);
-      Entry.Elements['isDefault'] := TJSONBoolean.Create(
-        SameText(W2U(Info^[I].pPrinterName), DefName));
-      Entry.Elements['status'] := TJSONInt64Number.Create(Info^[I].Status);
-      Texts := TJSONArray.Create;
+      if I > 0 then Raw := Raw + ',';
+      Raw := Raw + '{' +
+        '"name":' + JQ(W2U(Info^[I].pPrinterName)) +
+        ',"port":' + JQ(W2U(Info^[I].pPortName)) +
+        ',"driver":' + JQ(W2U(Info^[I].pDriverName)) +
+        ',"location":' + JQ(W2U(Info^[I].pLocation)) +
+        ',"comment":' + JQ(W2U(Info^[I].pComment)) +
+        ',"server":' + JQ(W2U(Info^[I].pServerName)) +
+        ',"shared":' + JB((Info^[I].Attributes and PRINTER_ATTRIBUTE_SHARED) <> 0) +
+        ',"network":' + JB((Info^[I].Attributes and PRINTER_ATTRIBUTE_NETWORK) <> 0) +
+        ',"isDefault":' + JB(SameText(W2U(Info^[I].pPrinterName), DefName)) +
+        ',"status":' + IntToStr(Integer(Info^[I].Status)) +
+        ',"statusText":[';
       S := PrinterStatusTexts(Info^[I].Status);
       try
-        for J := 0 to S.Count - 1 do Texts.Add(TJSONString.Create(S[J]));
+        for J := 0 to S.Count - 1 do
+        begin
+          if J > 0 then Raw := Raw + ',';
+          Raw := Raw + '"' + S[J] + '"';
+        end;
       finally
         S.Free;
       end;
-      Entry.Elements['statusText'] := Texts;
-      Entry.Elements['jobs'] := TJSONInt64Number.Create(Info^[I].cJobs);
-      Arr.Add(Entry);
+      Raw := Raw + '],"jobs":' + IntToStr(Integer(Info^[I].cJobs)) + '}';
     end;
-    Root := TJSONObject.Create;
-    Root.Elements['total'] := TJSONInt64Number.Create(Count);
-    if DefName <> '' then
-      Root.Elements['default'] := JStr(DefName)
-    else
-      Root.Elements['default'] := TJSONNull.Create;
-    Root.Elements['printers'] := Arr;
-    Ctx.StdoutJson(Root);
-    Root.Free;
+    Raw := Raw + ']}';
+    Ctx.Stdout(String(Raw));
     Meta := TJSONObject.Create;
     Meta.Elements['total'] := TJSONInt64Number.Create(Count);
     Outc := OutcomeOk(Meta);
@@ -273,10 +271,9 @@ var
   Needed, Returned: DWORD;
   Buf: PByte;
   Jobs: PJobInfo1WArray;
-  I: Integer;
-  Arr: TJSONArray;
-  Entry: TJSONObject;
-  Root, Meta: TJSONObject;
+  I, Added: Integer;
+  Raw, EntryRaw, Sub: RawByteString;
+  Meta: TJSONObject;
 begin
   Printer := JS_Str(Params, 'printer', '');
   if Printer = '' then
@@ -289,7 +286,8 @@ begin
     Needed := 0;
     Returned := 0;
     SpoolEnumJobs(H, 0, $FFFFFFFF, 1, nil, 0, Needed, Returned);
-    Arr := TJSONArray.Create;
+    Raw := '';
+    Added := 0;
     if Needed > 0 then
     begin
       GetMem(Buf, Needed);
@@ -302,48 +300,45 @@ begin
         Jobs := PJobInfo1WArray(Buf);
         for I := 0 to Integer(Returned) - 1 do
         begin
-          Entry := nil;
+          EntryRaw := '';
           try
-            Entry := TJSONObject.Create;
-            Entry.Elements['jobId'] := TJSONInt64Number.Create(Jobs^[I].JobId);
-            Entry.Elements['document'] := JStr(W2U(Jobs^[I].pDocument));
-            Entry.Elements['user'] := JStr(W2U(Jobs^[I].pUserName));
-            Entry.Elements['machine'] := JStr(W2U(Jobs^[I].pMachineName));
-            Entry.Elements['status'] := TJSONInt64Number.Create(Jobs^[I].Status);
-            Entry.Elements['statusText'] := JStr(W2U(Jobs^[I].pStatus));
-            Entry.Elements['totalPages'] := TJSONInt64Number.Create(Jobs^[I].TotalPages);
-            Entry.Elements['pagesPrinted'] := TJSONInt64Number.Create(Jobs^[I].PagesPrinted);
-            Entry.Elements['position'] := TJSONInt64Number.Create(Jobs^[I].Position);
             if Jobs^[I].Submitted[0] > 0 then
-              Entry.Elements['submitted'] := TJSONString.Create(Format(
+              Sub := '"' + RawByteString(Format(
                 '%.4d-%.2d-%.2dT%.2d:%.2d:%.2d',
                 [Jobs^[I].Submitted[0], Jobs^[I].Submitted[1],
                  Jobs^[I].Submitted[3], Jobs^[I].Submitted[4],
-                 Jobs^[I].Submitted[5], Jobs^[I].Submitted[6]]))
+                 Jobs^[I].Submitted[5], Jobs^[I].Submitted[6]])) + '"'
             else
-              Entry.Elements['submitted'] := TJSONNull.Create;
-            Arr.Add(Entry);
-            Entry := nil;
+              Sub := 'null';
+            EntryRaw := '{' +
+              '"jobId":' + IntToStr(Integer(Jobs^[I].JobId)) +
+              ',"document":' + JQ(W2U(Jobs^[I].pDocument)) +
+              ',"user":' + JQ(W2U(Jobs^[I].pUserName)) +
+              ',"machine":' + JQ(W2U(Jobs^[I].pMachineName)) +
+              ',"status":' + IntToStr(Integer(Jobs^[I].Status)) +
+              ',"statusText":' + JQ(W2U(Jobs^[I].pStatus)) +
+              ',"totalPages":' + IntToStr(Integer(Jobs^[I].TotalPages)) +
+              ',"pagesPrinted":' + IntToStr(Integer(Jobs^[I].PagesPrinted)) +
+              ',"position":' + IntToStr(Integer(Jobs^[I].Position)) +
+              ',"submitted":' + Sub + '}';
+            if Added > 0 then Raw := Raw + ',';
+            Raw := Raw + EntryRaw;
+            Inc(Added);
           except
             on E: Exception do
-            begin
               LogWarn('printers.jobs entry failed',
                 '{"index":' + IntToStr(I) + ',"error":"' +
                 JsonEscape(E.Message) + '"}');
-              if Entry <> nil then Entry.Free;
-            end;
           end;
         end;
       finally
         FreeMem(Buf);
       end;
     end;
-    Root := TJSONObject.Create;
-    Root.Elements['printer'] := TJSONString.Create(Printer);
-    Root.Elements['total'] := TJSONInt64Number.Create(Returned);
-    Root.Elements['jobs'] := Arr;
-    Ctx.StdoutJson(Root);
-    Root.Free;
+    Raw := '{"printer":' + JQ(WideString(Printer)) +
+      ',"total":' + IntToStr(Integer(Returned)) +
+      ',"jobs":[' + Raw + ']}';
+    Ctx.Stdout(String(Raw));
     Meta := TJSONObject.Create;
     Meta.Elements['total'] := TJSONInt64Number.Create(Returned);
     Outc := OutcomeOk(Meta);
@@ -645,9 +640,8 @@ var
   I, J: Integer;
   Key: String;
   Tmp: TSoftRec;
-  Arr: TJSONArray;
-  Entry: TJSONObject;
-  Root, Meta: TJSONObject;
+  Raw: RawByteString;
+  Meta: TJSONObject;
 begin
   Filter := LowerCase(JS_Str(Params, 'filter', ''));
   FilterW := AcpToWide(RawByteString(Filter));
@@ -699,37 +693,33 @@ begin
     Filtered[J + 1] := Tmp;
   end;
 
-  Arr := TJSONArray.Create;
+  Raw := '{"total":' + IntToStr(Length(Filtered)) +
+    ',"scope":"' + Scope + '","programs":[';
   for I := 0 to High(Filtered) do
   begin
     if I >= Top then Break;
-    Entry := TJSONObject.Create;
-    Entry.Elements['name'] := JStr(Filtered[I].Name);
+    if I > 0 then Raw := Raw + ',';
+    Raw := Raw + '{"name":' + JQ(Filtered[I].Name);
     if Filtered[I].Version <> '' then
-      Entry.Elements['version'] := JStr(Filtered[I].Version)
+      Raw := Raw + ',"version":' + JQ(Filtered[I].Version)
     else
-      Entry.Elements['version'] := TJSONNull.Create;
+      Raw := Raw + ',"version":null';
     if Filtered[I].Publisher <> '' then
-      Entry.Elements['publisher'] := JStr(Filtered[I].Publisher)
+      Raw := Raw + ',"publisher":' + JQ(Filtered[I].Publisher)
     else
-      Entry.Elements['publisher'] := TJSONNull.Create;
+      Raw := Raw + ',"publisher":null';
     if Filtered[I].InstallDate <> '' then
-      Entry.Elements['installDate'] := JStr(Filtered[I].InstallDate)
+      Raw := Raw + ',"installDate":' + JQ(Filtered[I].InstallDate)
     else
-      Entry.Elements['installDate'] := TJSONNull.Create;
+      Raw := Raw + ',"installDate":null';
     if Filtered[I].InstallLocation <> '' then
-      Entry.Elements['installLocation'] := JStr(Filtered[I].InstallLocation)
+      Raw := Raw + ',"installLocation":' + JQ(Filtered[I].InstallLocation)
     else
-      Entry.Elements['installLocation'] := TJSONNull.Create;
-    Entry.Elements['scope'] := TJSONString.Create(Filtered[I].Scope);
-    Arr.Add(Entry);
+      Raw := Raw + ',"installLocation":null';
+    Raw := Raw + ',"scope":"' + Filtered[I].Scope + '"}';
   end;
-  Root := TJSONObject.Create;
-  Root.Elements['total'] := TJSONInt64Number.Create(Length(Filtered));
-  Root.Elements['scope'] := TJSONString.Create(Scope);
-  Root.Elements['programs'] := Arr;
-  Ctx.StdoutJson(Root);
-  Root.Free;
+  Raw := Raw + ']}';
+  Ctx.Stdout(String(Raw));
   Meta := TJSONObject.Create;
   Meta.Elements['total'] := TJSONInt64Number.Create(Length(Filtered));
   if Length(Filtered) < Top then
