@@ -37,6 +37,8 @@ export interface StreamSubscribeSettings {
   fps: number;
   quality: number;
   maxWidth: number;
+  /** Camera only: device name or 1-based index; absent = first device. */
+  device?: string;
 }
 
 export interface StreamsOptions {
@@ -89,7 +91,7 @@ export class Streams {
 
   /** Attach one viewer, starting the capture when it is the first one. */
   subscribe(agent: StreamAgentRef, settings: StreamSubscribeSettings, viewer: StreamViewer): SubscribeResult {
-    const key = `${agent.agentId}|${settings.source}`;
+    const key = `${agent.agentId}|${settings.source}|${settings.device ?? ""}`;
     let session = this.byKey.get(key);
     if (session && session.status === "live" && session.agentName !== agent.agentName) {
       session.agentName = agent.agentName;
@@ -117,6 +119,7 @@ export class Streams {
         fps: settings.fps,
         quality: settings.quality,
         maxWidth: settings.maxWidth,
+        ...(settings.device ? { device: settings.device } : {}),
       });
       if (!sent) {
         return { ok: false, error: `agent '${agent.agentName}' is offline` };

@@ -80,6 +80,7 @@ export async function handleStreamRequest(req: Request, ctx: StreamHttpContext):
   const fps = clampInt(url.searchParams.get("fps"), DEFAULT_FPS, MIN_FPS, MAX_FPS);
   const quality = clampInt(url.searchParams.get("quality"), DEFAULT_QUALITY, 1, 100);
   const maxWidth = clampInt(url.searchParams.get("maxWidth"), DEFAULT_MAX_WIDTH, 160, 4096);
+  const device = url.searchParams.get("device")?.trim().slice(0, 120) || undefined;
 
   let record;
   try {
@@ -101,10 +102,21 @@ export async function handleStreamRequest(req: Request, ctx: StreamHttpContext):
 
   const supportsPush = record.caps.includes("stream");
   if (supportsPush) {
-    return pushStream(ctx, record.agentId, record.name, { source, fps, quality, maxWidth });
+    return pushStream(ctx, record.agentId, record.name, {
+      source,
+      fps,
+      quality,
+      maxWidth,
+      ...(device ? { device } : {}),
+    });
   }
   // Compatibility with older agent builds: poll `screenshot` from the hub.
-  return pollStream(ctx.hub, record.name, { source, fps, quality, maxWidth }, req);
+  return pollStream(
+    ctx.hub,
+    record.name,
+    { source, fps, quality, maxWidth, ...(device ? { device } : {}) },
+    req,
+  );
 }
 
 function streamHeaders(source: StreamSource): Record<string, string> {
@@ -221,6 +233,7 @@ interface LegacySettings {
   fps: number;
   quality: number;
   maxWidth: number;
+  device?: string;
 }
 
 function decodeScreenshot(outcome: JobOutcome): Buffer | null {
@@ -240,6 +253,7 @@ function pollStream(hub: Hub, agentRef: string, settings: LegacySettings, req: R
 
   const jobType = settings.source === "camera" ? "camera" : "screenshot";
   const jobParams: Record<string, unknown> = { format: "jpeg", quality: settings.quality };
+  if (settings.device) jobParams.device = settings.device;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {

@@ -39,6 +39,12 @@ export function registerAgentStream(
           .max(4096)
           .optional()
           .describe("Scale frames to this width at most (default 1600; aspect kept, never upscaled)."),
+        device: z
+          .string()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe("Camera only: device name or 1-based index (default: first video device)."),
       },
     },
     async (args) => {
@@ -57,6 +63,7 @@ export function registerAgentStream(
         if (args.fps !== undefined) query.set("fps", String(fps));
         if (args.quality !== undefined) query.set("quality", String(quality));
         if (args.maxWidth !== undefined) query.set("maxWidth", String(maxWidth));
+        if (args.device !== undefined) query.set("device", args.device);
         const qs = query.toString();
         const url = baseUrl ? `${baseUrl}${path}${qs ? "?" + qs : ""}` : `${path}${qs ? "?" + qs : ""}`;
 
@@ -73,6 +80,7 @@ export function registerAgentStream(
                   fps,
                   quality,
                   maxWidth,
+                  ...(args.device !== undefined ? { device: args.device } : {}),
                   url,
                   hint:
                     "Open the url in a browser, or curl -N with Authorization: Bearer <token>. " +

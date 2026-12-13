@@ -26,6 +26,7 @@ type
     CpuPercent: Double;
     HasCpu: Boolean;
     Command: String;
+    User: String;
   end;
   TProcArray = array of TProcRec;
 
@@ -49,6 +50,135 @@ function GetProcessMemoryInfo(hProcess: THandle;
 function QueryFullProcessImageNameW(hProcess: THandle; flags: DWORD;
   lpExeName: PWideChar; lpdwSize: POINTER): BOOL; stdcall;
   external 'kernel32.dll' name 'QueryFullProcessImageNameW';
+
+{ Enrichment the C# agent gets from WMI Win32_Process (CommandLine) and
+  the process token (User). Read raw (PEB via NtQueryInformationProcess,
+  TokenUser via advapi32); any failure just leaves the Toolbox fallback. }
+function PsReadProcessMemory(hProcess: THandle; base: Pointer;
+  buffer: Pointer; size: PtrUInt): Boolean;
+var
+  ReadN: PtrUInt;
+begin
+  ReadN := 0;
+  Result := ReadProcessMemory(hProcess, base, buffer, size, @ReadN) and
+    (ReadN = size);
+end;
+
+function PsNtQueryInfoProcess(hProcess: THandle; infoClass: DWORD;
+  info: Pointer; infoLen: DWORD): LongInt; stdcall;
+  external 'ntdll.dll' name 'NtQueryInformationProcess';
+
+type
+  TProcessBasicInfo = record
+    ExitStatus: PtrUInt;
+    PebBaseAddress: Pointer;
+    AffinityMask: PtrUInt;
+    BasePriority: LongInt;
+    UniqueProcessId: PtrUInt;
+    InheritedFromProcessId: PtrUInt;
+  end;
+
+function GetCommandLineOfProcess(H: THandle): String;
+var
+  PBI: TProcessBasicInfo;
+  ParamsPtr: Pointer;
+  ParamsBase: PtrInt;
+  UStr: record
+    Length: Word;
+    MaximumLength: Word;
+    Buffer: PWideChar;
+  end;
+  WStr: WideString;
+begin
+  Result := '';
+  if PsNtQueryInfoProcess(H, 0, @PBI, SizeOf(PBI)) <> 0 then Exit;
+  if PBI.PebBaseAddress = nil then Exit;
+  if SizeOf(Pointer) = 8 then
+    ParamsBase := PtrInt(PBI.PebBaseAddress) + $20
+  else
+    ParamsBase := PtrInt(PBI.PebBaseAddress) + $10;
+  ParamsPtr := nil;
+  if not PsReadProcessMemory(H, Pointer(ParamsBase), @ParamsPtr,
+    SizeOf(ParamsPtr)) then Exit;
+  if ParamsPtr = nil then Exit;
+  FillChar(UStr, SizeOf(UStr), 0);
+  if SizeOf(Pointer) = 8 then
+    ParamsBase := PtrInt(ParamsPtr) + $70
+  else
+    ParamsBase := PtrInt(ParamsPtr) + $40;
+  if not PsReadProcessMemory(H, Pointer(ParamsBase), @UStr,
+    SizeOf(UStr)) then Exit;
+  if (UStr.Length = 0) or (UStr.Length > 32766) or (UStr.Buffer = nil) then Exit;
+  SetString(WStr, UStr.Buffer, UStr.Length div 2);
+  Result := UTF8Encode(WStr);
+end;
+
+function PsOpenProcessToken(hProcess: THandle; access: DWORD;
+  out Tok: THandle): BOOL; stdcall;
+  external 'advapi32.dll' name 'OpenProcessToken';
+function PsGetTokenInformation(tok: THandle; cls: DWORD; buf: Pointer;
+  len: DWORD; out Needed: DWORD): BOOL; stdcall;
+  external 'advapi32.dll' name 'GetTokenInformation';
+function PsConvertSidToStringSidW(sid: Pointer; out Str: PWideChar): BOOL;
+  stdcall; external 'advapi32.dll' name 'ConvertSidToStringSidW';
+function PsLookupAccountSidW(sysName: PWideChar; sid: Pointer;
+  nameBuf: PWideChar; nameLen: LPDWORD; domBuf: PWideChar;
+  domLen: LPDWORD; useType: PDWORD): BOOL; stdcall;
+  external 'advapi32.dll' name 'LookupAccountSidW';
+function PsLocalFree(hMem: Pointer): Pointer; stdcall;
+  external 'kernel32.dll' name 'LocalFree';
+
+function GetUserOfProcess(H: THandle): String;
+var
+  Tok: THandle;
+  Needed: DWORD;
+  Buf: PByte;
+  Sid: Pointer;
+  SidStr: PWideChar;
+  NameW: array[0..255] of WideChar;
+  DomW: array[0..255] of WideChar;
+  NameLen, DomLen, UseType: DWORD;
+  Dom, Nm: String;
+begin
+  Result := '';
+  Tok := 0;
+  if not PsOpenProcessToken(H, TOKEN_QUERY, Tok) then Exit;
+  try
+    Needed := 0;
+    PsGetTokenInformation(Tok, 1, nil, 0, Needed); // TokenUser sizing call
+    if Needed = 0 then Exit;
+    GetMem(Buf, Needed);
+    try
+      if not PsGetTokenInformation(Tok, 1, Buf, Needed, Needed) then Exit;
+      Sid := PPointer(Buf)^;
+      if Sid = nil then Exit;
+      FillChar(NameW, SizeOf(NameW), 0);
+      FillChar(DomW, SizeOf(DomW), 0);
+      NameLen := Length(NameW);
+      DomLen := Length(DomW);
+      UseType := 0;
+      if PsLookupAccountSidW(nil, Sid, @NameW[0], @NameLen, @DomW[0],
+        @DomLen, @UseType) then
+      begin
+        Nm := WideToAcp(WideString(PWideChar(@NameW[0])));
+        Dom := WideToAcp(WideString(PWideChar(@DomW[0])));
+        if Dom <> '' then
+          Result := Dom + '\' + Nm
+        else
+          Result := Nm;
+      end
+      else if PsConvertSidToStringSidW(Sid, SidStr) then
+      begin
+        Result := WideToAcp(WideString(SidStr));
+        PsLocalFree(SidStr);
+      end;
+    finally
+      FreeMem(Buf);
+    end;
+  finally
+    CloseHandle(Tok);
+  end;
+end;
 
 function ProcessTimes100ns(Pid: Integer; out Total: Int64): Boolean;
 var
@@ -87,6 +217,7 @@ var
   PMC: TProcessMemoryCounters;
   Buf: array[0..1023] of WideChar;
   Sz: DWORD;
+  CmdLine: String;
   Idx: Integer;
   First: array of record Pid: Integer; T: Int64 end;
   Second: Int64;
@@ -112,6 +243,7 @@ begin
       Result[Idx].HasCpu := False;
       Result[Idx].CpuPercent := 0;
       Result[Idx].Command := '';
+      Result[Idx].User := '';
       H := OpenProcess(PROCESS_QUERY_INFORMATION or PROCESS_VM_READ, False,
         Result[Idx].Pid);
       if H <> 0 then
@@ -128,6 +260,9 @@ begin
           Result[Idx].Command := UTF8Encode(WideString(Copy(Buf, 0, Sz)))
         else
           Result[Idx].Command := Result[Idx].Name;
+        CmdLine := GetCommandLineOfProcess(H);
+        if CmdLine <> '' then Result[Idx].Command := CmdLine;
+        Result[Idx].User := GetUserOfProcess(H);
       finally
         CloseHandle(H);
       end;
@@ -317,7 +452,10 @@ begin
     Entry.Elements['pid'] := TJSONInt64Number.Create(Matched[I].Pid);
     Entry.Elements['ppid'] := TJSONInt64Number.Create(Matched[I].PPid);
     Entry.Elements['name'] := TJSONString.Create(Matched[I].Name);
-    Entry.Elements['user'] := TJSONNull.Create;
+    if Matched[I].User <> '' then
+      Entry.Elements['user'] := TJSONString.Create(Matched[I].User)
+    else
+      Entry.Elements['user'] := TJSONNull.Create;
     if Matched[I].HasCpu then
       Entry.Elements['cpuPercent'] :=
         TJSONFloatNumber.Create(Matched[I].CpuPercent)

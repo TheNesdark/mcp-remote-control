@@ -16,7 +16,8 @@ type
 
   TStreamMgr = class
   public
-    procedure Start(const StreamId, Source: String; Fps, Quality, MaxWidth: Integer); virtual; abstract;
+    procedure Start(const StreamId, Source: String; Fps, Quality, MaxWidth: Integer;
+      const DeviceSel: String); virtual; abstract;
     procedure Stop(const StreamId: String); virtual; abstract;
     procedure StopAll; virtual; abstract;
   end;
@@ -285,7 +286,8 @@ begin
           JS_Str(Root, 'source', 'screen'),
           Integer(JS_Int(Root, 'fps', 10)),
           Integer(JS_Int(Root, 'quality', 60)),
-          Integer(JS_Int(Root, 'maxWidth', 1600)));
+          Integer(JS_Int(Root, 'maxWidth', 1600)),
+          JS_Str(Root, 'device', ''));
     end
     else if Typ = 'stream.stop' then
     begin

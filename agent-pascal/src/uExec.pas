@@ -2,11 +2,12 @@
 { exec job: cmd.exe / powershell with stdin/env/cwd, stdout+stderr streamed
   as job.output chunks; timeout/cancel kills the whole tree through a
   Job Object (kill-on-close) plus a taskkill fallback.
-  Environment overrides are applied by prefixing the command (set / $env:)
-  instead of a custom lpEnvironment block: CreateProcessW with a non-nil
-  environment block returns ERROR_INVALID_PARAMETER (87) from this
-  process on the test machines (also with the OS block verbatim), while
-  nil-environment creation works. }
+  Environment overrides go in a real Unicode lpEnvironment block
+  (CREATE_UNICODE_ENVIRONMENT) built from GetEnvironmentStringsW plus the
+  job overrides. (An ANSI block handed to CreateProcessW fails with
+  ERROR_INVALID_PARAMETER 87 — that was the historical blocker.) If the
+  block creation fails, fall back to prefixing (set / $env:) with a nil
+  environment, the previous behavior. }
 unit uExec;
 
 interface
@@ -169,6 +170,92 @@ begin
   CloseHandle(PI.hProcess);
 end;
 
+function PsGetEnvironmentStringsW: PWideChar; stdcall;
+  external 'kernel32.dll' name 'GetEnvironmentStringsW';
+function PsFreeEnvironmentStringsW(block: PWideChar): BOOL; stdcall;
+  external 'kernel32.dll' name 'FreeEnvironmentStringsW';
+
+{ Merged Unicode environment block (double-null terminated) for
+  CreateProcessW with CREATE_UNICODE_ENVIRONMENT. Returns nil when
+  there is nothing to override; caller frees with FreeMem. }
+function BuildUnicodeEnvBlock(EnvObj: TJSONObject): PWideChar;
+var
+  Cur, P: PWideChar;
+  OverNames: array of String;
+  OverEntries: array of WideString;
+  Entries: array of WideString;
+  I, J, Total, EqPos: Integer;
+  Entry: WideString;
+  EnvVal: TJSONData;
+  CurName: String;
+  IsOver: Boolean;
+  Block: PWideChar;
+  Dst: PWideChar;
+begin
+  Result := nil;
+  if (EnvObj = nil) or (EnvObj.Count = 0) then Exit;
+  SetLength(OverNames, 0);
+  SetLength(OverEntries, 0);
+  for I := 0 to EnvObj.Count - 1 do
+  begin
+    EnvVal := EnvObj.Elements[EnvObj.Names[I]];
+    if EnvVal.JSONType <> jtString then Continue;
+    SetLength(OverNames, Length(OverNames) + 1);
+    OverNames[High(OverNames)] := LowerCase(EnvObj.Names[I]);
+    SetLength(OverEntries, Length(OverEntries) + 1);
+    OverEntries[High(OverEntries)] :=
+      AcpToWide(RawByteString(EnvObj.Names[I] + '=' + EnvVal.AsString));
+  end;
+  if Length(OverNames) = 0 then Exit;
+  SetLength(Entries, 0);
+  Cur := PsGetEnvironmentStringsW;
+  if Cur <> nil then
+  begin
+    P := Cur;
+    while P^ <> #0 do
+    begin
+      Entry := WideString(P);
+      EqPos := 0;
+      for J := 1 to Length(Entry) do
+        if Entry[J] = '=' then begin EqPos := J; Break; end;
+      IsOver := False;
+      if EqPos > 1 then
+      begin
+        { "=X=..." pseudo-entries (per-drive current directory) pass through }
+        CurName := LowerCase(WideToAcp(Copy(Entry, 1, EqPos - 1)));
+        for I := 0 to High(OverNames) do
+          if OverNames[I] = CurName then begin IsOver := True; Break; end;
+      end;
+      if not IsOver then
+      begin
+        SetLength(Entries, Length(Entries) + 1);
+        Entries[High(Entries)] := Entry;
+      end;
+      Inc(P, Length(Entry) + 1);
+    end;
+    PsFreeEnvironmentStringsW(Cur);
+  end;
+  for I := 0 to High(OverEntries) do
+  begin
+    SetLength(Entries, Length(Entries) + 1);
+    Entries[High(Entries)] := OverEntries[I];
+  end;
+  Total := 1;
+  for I := 0 to High(Entries) do Inc(Total, Length(Entries[I]) + 1);
+  GetMem(Block, Total * SizeOf(WideChar));
+  Dst := Block;
+  for I := 0 to High(Entries) do
+  begin
+    if Length(Entries[I]) > 0 then
+      Move(Entries[I][1], Dst^, Length(Entries[I]) * SizeOf(WideChar));
+    Inc(Dst, Length(Entries[I]));
+    Dst^ := #0;
+    Inc(Dst);
+  end;
+  Dst^ := #0;
+  Result := Block;
+end;
+
 procedure ExecJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 var
   Command, Shell, CwdStr, StdinStr: String;
@@ -197,10 +284,52 @@ var
   WSCommand: WideString;
   BatLines: String;
   BatPath: String;
+  EnvBlock: PWideChar;
+  SpawnOk: Boolean;
 
   function PsQuote(const V: String): String;
   begin
     Result := '''' + StringReplace(V, '''', '''''', [rfReplaceAll]) + '''';
+  end;
+
+  { Builds CmdLine (and the .bat for cmd-prefixed env). WithPrefix=False
+    is used when the real Unicode env block will carry the overrides. }
+  procedure MakeCmdLine(WithPrefix: Boolean);
+  var
+    WSCommand: WideString;
+    WideBytes: RawByteString;
+    Encoded: String;
+  begin
+    BatPath := '';
+    if Shell = 'powershell' then
+    begin
+      if WithPrefix then
+        WSCommand := AcpToWide(Prefix + Command)
+      else
+        WSCommand := AcpToWide(Command);
+      SetLength(WideBytes, Length(WSCommand) * 2);
+      if Length(WSCommand) > 0 then
+        Move(WSCommand[1], WideBytes[1], Length(WSCommand) * 2);
+      Encoded := B64Encode(WideBytes);
+      CmdLine := 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + WideString(Encoded);
+    end
+    else if WithPrefix and (BatLines <> '') then
+    begin
+      BatPath := IncludeTrailingPathDelimiter(
+        SysUtils.GetEnvironmentVariable('TEMP')) +
+        'mrc-exec-' + IntToStr(GetCurrentProcessId) + '-' +
+        IntToStr(Integer(GetTickCount64)) + '.bat';
+      with TStringList.Create do
+      try
+        Text := '@echo off' + #13#10 + BatLines + Command;
+        SaveToFile(BatPath);
+      finally
+        Free;
+      end;
+      CmdLine := 'cmd.exe /d /s /c "' + WideString(BatPath) + '"';
+    end
+    else
+      CmdLine := 'cmd.exe /d /s /c ' + WideString(Command);
   end;
 
 begin
@@ -225,9 +354,10 @@ begin
   EnvObj := JObj(JGet(Params, 'env'));
   BatLines := '';
   BatPath := '';
+  Prefix := '';
+  EnvBlock := nil;
   if EnvObj <> nil then
   begin
-    Prefix := '';
     for I := 0 to EnvObj.Count - 1 do
     begin
       EnvVal := EnvObj.Elements[EnvObj.Names[I]];
@@ -241,37 +371,9 @@ begin
         BatLines := BatLines + 'set "' + EnvObj.Names[I] + '=' + CleanVal + '"' + #13#10;
       end;
     end;
-    if Shell = 'powershell' then
-      Command := Prefix + Command
-    else if BatLines <> '' then
-    begin
-      BatPath := IncludeTrailingPathDelimiter(
-        SysUtils.GetEnvironmentVariable('TEMP')) +
-        'mrc-exec-' + IntToStr(GetCurrentProcessId) + '-' +
-        IntToStr(Integer(GetTickCount64)) + '.bat';
-      with TStringList.Create do
-      try
-        Text := '@echo off' + #13#10 + BatLines + Command;
-        SaveToFile(BatPath);
-      finally
-        Free;
-      end;
-    end;
+    EnvBlock := BuildUnicodeEnvBlock(EnvObj);
   end;
-
-  if Shell = 'powershell' then
-  begin
-    WSCommand := AcpToWide(Command);
-    SetLength(WideBytes, Length(WSCommand) * 2);
-    if Length(WSCommand) > 0 then
-      Move(WSCommand[1], WideBytes[1], Length(WSCommand) * 2);
-    Encoded := B64Encode(WideBytes);
-    CmdLine := 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' + WideString(Encoded);
-  end
-  else if BatPath <> '' then
-    CmdLine := 'cmd.exe /d /s /c "' + WideString(BatPath) + '"'
-  else
-    CmdLine := 'cmd.exe /d /s /c ' + WideString(Command);
+  MakeCmdLine(EnvBlock = nil);
 
   FillChar(SecA, SizeOf(SecA), 0);
   SecA.nLength := SizeOf(SecA);
@@ -291,8 +393,20 @@ begin
   SI.hStdOutput := StdOutW;
   SI.hStdError := StdErrW;
   FillChar(PI, SizeOf(PI), 0);
-  if not CreateProcessW(nil, PwideChar(CmdLine), nil, nil, True,
-    CREATE_NO_WINDOW, nil, PwideChar(WideString(CwdStr)), SI, PI) then
+  SpawnOk := False;
+  if EnvBlock <> nil then
+  begin
+    { CREATE_UNICODE_ENVIRONMENT ($400) with a UTF-16 block }
+    SpawnOk := CreateProcessW(nil, PwideChar(CmdLine), nil, nil, True,
+      CREATE_NO_WINDOW or $400, EnvBlock, PwideChar(WideString(CwdStr)), SI, PI);
+    FreeMem(EnvBlock);
+    EnvBlock := nil;
+    if not SpawnOk then MakeCmdLine(True); // fall back to prefix/.bat + nil env
+  end;
+  if not SpawnOk then
+    SpawnOk := CreateProcessW(nil, PwideChar(CmdLine), nil, nil, True,
+      CREATE_NO_WINDOW, nil, PwideChar(WideString(CwdStr)), SI, PI);
+  if not SpawnOk then
   begin
     CloseHandle(StdOutR); CloseHandle(StdOutW);
     CloseHandle(StdErrR); CloseHandle(StdErrW);

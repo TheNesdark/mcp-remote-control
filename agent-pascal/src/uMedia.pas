@@ -27,7 +27,7 @@ type
     constructor Create(Send: TTextSend);
     destructor Destroy; override;
     procedure Start(const StreamId, Source: String; Fps, Quality,
-      MaxWidth: Integer); override;
+      MaxWidth: Integer; const DeviceSel: String); override;
     procedure Stop(const StreamId: String); override;
     procedure StopAll; override;
     function AnyActive: Boolean;
@@ -66,15 +66,16 @@ begin
   end;
 end;
 
-function FirstVideoDevice(const Ffmpeg: String): String;
+function VideoDevices(const Ffmpeg: String): TStringList;
 var
   StdOutText, StdErrText: String;
   ExitCode: Integer;
   Lines: TStringList;
   I, Q1, Q2: Integer;
-  Line: String;
+  Line, Name: String;
 begin
-  Result := '';
+  Result := TStringList.Create;
+  Result.CaseSensitive := False;
   if not RunCapture(QuoteArg(Ffmpeg) + ' -list_devices true -f dshow -i dummy',
     10000, StdOutText, StdErrText, ExitCode) then Exit;
   Lines := TStringList.Create;
@@ -88,11 +89,60 @@ begin
         Q1 := Pos('"', Line);
         Q2 := LastDelimiter('"', Line);
         if (Q1 > 0) and (Q2 > Q1) then
-          Exit(Copy(Line, Q1 + 1, Q2 - Q1 - 1));
+        begin
+          Name := Copy(Line, Q1 + 1, Q2 - Q1 - 1);
+          if Result.IndexOf(Name) < 0 then Result.Add(Name);
+        end;
       end;
     end;
   finally
     Lines.Free;
+  end;
+end;
+
+function FirstVideoDevice(const Ffmpeg: String): String;
+var
+  Devs: TStringList;
+begin
+  Result := '';
+  Devs := VideoDevices(Ffmpeg);
+  try
+    if Devs.Count > 0 then Result := Devs[0];
+  finally
+    Devs.Free;
+  end;
+end;
+
+{ '' = first device; all-digits = 1-based index; otherwise exact name
+  (case-insensitive). '' when nothing matches. }
+function ResolveVideoDevice(const Ffmpeg, Sel: String): String;
+var
+  Devs: TStringList;
+  I, Idx: Integer;
+  AllDigits: Boolean;
+begin
+  Result := '';
+  Devs := VideoDevices(Ffmpeg);
+  try
+    if Devs.Count = 0 then Exit;
+    if Sel = '' then Exit(Devs[0]);
+    AllDigits := True;
+    for I := 1 to Length(Sel) do
+      if (Sel[I] < '0') or (Sel[I] > '9') then
+      begin
+        AllDigits := False;
+        Break;
+      end;
+    if AllDigits then
+    begin
+      Idx := StrToIntDef(Sel, 0);
+      if (Idx >= 1) and (Idx <= Devs.Count) then Result := Devs[Idx - 1];
+      Exit;
+    end;
+    for I := 0 to Devs.Count - 1 do
+      if SameText(Devs[I], Sel) then Exit(Devs[I]);
+  finally
+    Devs.Free;
   end;
 end;
 
@@ -108,7 +158,7 @@ procedure CameraJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 var
   Format: String;
   Quality: Integer;
-  Ffmpeg, Device, TmpPath, CmdLine: String;
+  Ffmpeg, Device, DeviceSel, TmpPath, CmdLine: String;
   ExitCode: Integer;
   Started: Boolean;
   StartTick: Int64;
@@ -133,10 +183,14 @@ begin
     Outc := OutcomeFail('camera failed: ffmpeg not found');
     Exit;
   end;
-  Device := FirstVideoDevice(Ffmpeg);
+  DeviceSel := JS_Str(Params, 'device', '');
+  Device := ResolveVideoDevice(Ffmpeg, DeviceSel);
   if Device = '' then
   begin
-    Outc := OutcomeFail('camera failed: no video input device found');
+    if DeviceSel <> '' then
+      Outc := OutcomeFail('camera failed: video device not found: ' + DeviceSel)
+    else
+      Outc := OutcomeFail('camera failed: no video input device found');
     Exit;
   end;
   TmpPath := IncludeTrailingPathDelimiter(SysUtils.GetEnvironmentVariable('TEMP')) +
@@ -197,6 +251,7 @@ begin
   Meta.Elements['format'] := TJSONString.Create(Format);
   Meta.Elements['bytes'] := TJSONInt64Number.Create(Length(Encoded));
   Meta.Elements['sha256'] := TJSONString.Create(Sha256HexOf(Encoded));
+  Meta.Elements['device'] := TJSONString.Create(Device);
   Meta.Elements['width'] := TJSONInt64Number.Create(Pix.W);
   Meta.Elements['height'] := TJSONInt64Number.Create(Pix.H);
   Outc := OutcomeOk(Meta);
@@ -1010,6 +1065,7 @@ type
   TStreamSession = class
     StreamId: String;
     Source: String;
+    DeviceSel: String;
     Fps: Integer;
     Quality: Integer;
     MaxWidth: Integer;
@@ -1359,7 +1415,7 @@ begin
 end;
 
 procedure TStreamManager.Start(const StreamId, Source: String;
-  Fps, Quality, MaxWidth: Integer);
+  Fps, Quality, MaxWidth: Integer; const DeviceSel: String);
 var
   S: TStreamSession;
   SrcNorm, Ffmpeg, Device: String;
@@ -1390,6 +1446,7 @@ begin
   S := TStreamSession.Create;
   S.StreamId := StreamId;
   S.Source := SrcNorm;
+  S.DeviceSel := DeviceSel;
   S.Fps := Fps;
   S.Quality := Quality;
   S.MaxWidth := MaxWidth;
@@ -1408,10 +1465,14 @@ begin
       FreeSession(S);
       Exit;
     end;
-    Device := FirstVideoDevice(Ffmpeg);
+    Device := ResolveVideoDevice(Ffmpeg, DeviceSel);
     if Device = '' then
     begin
-      StreamSendState(Self, StreamId, 'error', 'no video input device found', 0, False);
+      if DeviceSel <> '' then
+        StreamSendState(Self, StreamId, 'error',
+          'video device not found: ' + DeviceSel, 0, False)
+      else
+        StreamSendState(Self, StreamId, 'error', 'no video input device found', 0, False);
       FreeSession(S);
       Exit;
     end;

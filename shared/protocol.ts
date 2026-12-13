@@ -377,6 +377,8 @@ export const StreamStartMsg = z.object({
   fps: z.number().int().min(1).max(30).default(10),
   quality: z.number().int().min(1).max(100).default(60),
   maxWidth: z.number().int().min(160).max(4096).default(1600),
+  /** Camera only: device name or 1-based index; absent = first device. */
+  device: z.string().min(1).max(120).optional(),
 });
 
 export const StreamStopMsg = z.object({
