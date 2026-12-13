@@ -288,6 +288,8 @@ export class Streams {
       session.startTimer = null;
     }
     this.byId.delete(session.streamId);
-    this.byKey.delete(`${session.agentId}|${session.settings.source}`);
+    this.byKey.delete(
+      `${session.agentId}|${session.settings.source}|${session.settings.device ?? ""}`,
+    );
   }
 }

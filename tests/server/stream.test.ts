@@ -148,6 +148,33 @@ test("Streams ends the viewers when the agent disconnects or errors", async () =
   expect(streams.count()).toBe(0);
 });
 
+test("Streams forgets an ended device session so resubscribing starts a new capture", () => {
+  const sent: Array<{ type: string; device?: string }> = [];
+  const streams = new Streams({
+    send: (_id, msg) => (sent.push(msg as { type: string; device?: string }), true),
+    idleStopMs: 5_000,
+  });
+  const settings = { source: "camera" as const, fps: 5, quality: 50, maxWidth: 640, device: "1" };
+  const viewer = { frame: () => {}, ended: () => {} };
+
+  const sub1 = streams.subscribe({ agentId: "ag_9", agentName: "PC-9" }, settings, viewer);
+  expect(sub1.ok).toBe(true);
+  expect(sent).toHaveLength(1);
+  expect(sent[0]!.type).toBe("stream.start");
+  expect(sent[0]!.device).toBe("1");
+
+  streams.agentOffline("ag_9");
+  expect(streams.count()).toBe(0);
+
+  // The byKey entry must be gone too: resubscribing starts a fresh capture
+  // instead of reusing the dead session (regression: forget() deleted the
+  // key without the |device suffix).
+  const sub2 = streams.subscribe({ agentId: "ag_9", agentName: "PC-9" }, settings, viewer);
+  expect(sub2.ok).toBe(true);
+  expect(sent).toHaveLength(2);
+  expect(sent[1]!.type).toBe("stream.start");
+});
+
 test("Streams reports an agent that never produces a frame", async () => {
   const sent: Array<{ type: string }> = [];
   const streams = new Streams({
