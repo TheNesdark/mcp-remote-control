@@ -53,25 +53,24 @@ type
   PPrinterInfo2WArray = ^TPrinterInfo2WArray;
   TPrinterInfo2WArray = array[0..0] of TPrinterInfo2W;
 
+  { Real JOB_INFO_1W (winspool.h): 92 bytes. The extended layout with
+    pNotifyName/pPrintProcessor/pParameters/pComment/pStatusText is
+    JOB_INFO_2 — using it here misaligned every entry after the first. }
   TJobInfo1W = record
     JobId: Cardinal;
-    Pad: Cardinal; // explicit: keeps pDocument at offset 8 under any PACKRECORDS setting
-    pDocument: PWideChar;
-    pMachineName: PWideChar;
+    Pad: Cardinal; // explicit: keeps pPrinterName at offset 8 under any PACKRECORDS setting
     pPrinterName: PWideChar;
+    pMachineName: PWideChar;
     pUserName: PWideChar;
-    pNotifyName: PWideChar;
+    pDocument: PWideChar;
     pDatatype: PWideChar;
-    pPrintProcessor: PWideChar;
-    pParameters: PWideChar;
-    pComment: PWideChar;
-    pStatusText: PWideChar;
+    pStatus: PWideChar;
     Status: Cardinal;
     Priority: Cardinal;
     Position: Cardinal;
-    StartTime: Cardinal;
-    UntilTime: Cardinal;
     TotalPages: Cardinal;
+    PagesPrinted: Cardinal;
+    Submitted: array[0..7] of Word; // SYSTEMTIME
   end;
   PJobInfo1WArray = ^TJobInfo1WArray;
   TJobInfo1WArray = array[0..0] of TJobInfo1W;
@@ -108,28 +107,21 @@ function SpoolSetJob(hPrinter: THandle; jobId, level: DWORD; info: Pointer;
   command: DWORD): BOOL;
   stdcall; external 'winspool.drv' name 'SetJobW';
 
-function W2A1252(const WS: WideString): String;
-var
-  Need: Integer;
-begin
-  Result := '';
-  if WS = '' then Exit;
-  { Explicit 1252, not CP_ACP (0): on machines with the UTF-8 system
-    codepage enabled CP_ACP is 65001 and WideToAcp would return UTF-8
-    bytes that JsonSerialize (CP1252 -> UTF-8) then double-encodes. }
-  Need := WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS), nil, 0, nil, nil);
-  if Need <= 0 then Exit;
-  SetLength(Result, Need);
-  WideCharToMultiByte(1252, 0, PWideChar(WS), Length(WS),
-    PAnsiChar(Result), Need, nil, nil);
-end;
-
-function W2A(P: PWideChar): String;
+function W2U(P: PWideChar): WideString;
 begin
   if P = nil then
     Result := ''
   else
-    Result := W2A1252(WideString(P));
+    Result := WideString(P);
+end;
+
+{ Build a JSON string straight from Unicode, bypassing the AnsiString
+  codepage round-trip (CP1252 here vs UTF-8 system codepage on some
+  machines) that mojibakes accented names. }
+function JStr(const WS: WideString): TJSONString;
+begin
+  Result := TJSONString.Create('');
+  Result.Value := UnicodeString(WS);
 end;
 
 function SpoolFail(const Step: String): String;
@@ -174,7 +166,7 @@ begin
       Result.Add(Bits[I].Name);
 end;
 
-function DefaultPrinterName: String;
+function DefaultPrinterName: WideString;
 var
   Len: DWORD;
   Buf: array[0..511] of WideChar;
@@ -183,7 +175,7 @@ begin
   Len := Length(Buf);
   FillChar(Buf, SizeOf(Buf), 0);
   if SpoolGetDefaultPrinter(@Buf[0], @Len) then
-    Result := WideToAcp(WideString(PWideChar(@Buf[0])));
+    Result := WideString(PWideChar(@Buf[0]));
 end;
 
 procedure PrintersListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
@@ -192,7 +184,7 @@ var
   Buf: PByte;
   Info: PPrinterInfo2WArray;
   I, J: Integer;
-  DefName: String;
+  DefName: WideString;
   Arr, Texts: TJSONArray;
   Entry: TJSONObject;
   Root, Meta: TJSONObject;
@@ -221,18 +213,18 @@ begin
     for I := 0 to Integer(Count) - 1 do
     begin
       Entry := TJSONObject.Create;
-      Entry.Elements['name'] := TJSONString.Create(W2A(Info^[I].pPrinterName));
-      Entry.Elements['port'] := TJSONString.Create(W2A(Info^[I].pPortName));
-      Entry.Elements['driver'] := TJSONString.Create(W2A(Info^[I].pDriverName));
-      Entry.Elements['location'] := TJSONString.Create(W2A(Info^[I].pLocation));
-      Entry.Elements['comment'] := TJSONString.Create(W2A(Info^[I].pComment));
-      Entry.Elements['server'] := TJSONString.Create(W2A(Info^[I].pServerName));
+      Entry.Elements['name'] := JStr(W2U(Info^[I].pPrinterName));
+      Entry.Elements['port'] := JStr(W2U(Info^[I].pPortName));
+      Entry.Elements['driver'] := JStr(W2U(Info^[I].pDriverName));
+      Entry.Elements['location'] := JStr(W2U(Info^[I].pLocation));
+      Entry.Elements['comment'] := JStr(W2U(Info^[I].pComment));
+      Entry.Elements['server'] := JStr(W2U(Info^[I].pServerName));
       Entry.Elements['shared'] := TJSONBoolean.Create(
         (Info^[I].Attributes and PRINTER_ATTRIBUTE_SHARED) <> 0);
       Entry.Elements['network'] := TJSONBoolean.Create(
         (Info^[I].Attributes and PRINTER_ATTRIBUTE_NETWORK) <> 0);
       Entry.Elements['isDefault'] := TJSONBoolean.Create(
-        SameText(W2A(Info^[I].pPrinterName), DefName));
+        SameText(W2U(Info^[I].pPrinterName), DefName));
       Entry.Elements['status'] := TJSONInt64Number.Create(Info^[I].Status);
       Texts := TJSONArray.Create;
       S := PrinterStatusTexts(Info^[I].Status);
@@ -248,7 +240,7 @@ begin
     Root := TJSONObject.Create;
     Root.Elements['total'] := TJSONInt64Number.Create(Count);
     if DefName <> '' then
-      Root.Elements['default'] := TJSONString.Create(DefName)
+      Root.Elements['default'] := JStr(DefName)
     else
       Root.Elements['default'] := TJSONNull.Create;
     Root.Elements['printers'] := Arr;
@@ -303,8 +295,6 @@ begin
           Outc := OutcomeFail(SpoolFail('EnumJobs'));
           Exit;
         end;
-        LogWarn('printers.jobs diag',
-          '{"stage":"fetched","returned":' + IntToStr(Integer(Returned)) + '}');
         Jobs := PJobInfo1WArray(Buf);
         for I := 0 to Integer(Returned) - 1 do
         begin
@@ -312,13 +302,22 @@ begin
           try
             Entry := TJSONObject.Create;
             Entry.Elements['jobId'] := TJSONInt64Number.Create(Jobs^[I].JobId);
-            Entry.Elements['document'] := TJSONString.Create(W2A(Jobs^[I].pDocument));
-            Entry.Elements['user'] := TJSONString.Create(W2A(Jobs^[I].pUserName));
-            Entry.Elements['machine'] := TJSONString.Create(W2A(Jobs^[I].pMachineName));
+            Entry.Elements['document'] := JStr(W2U(Jobs^[I].pDocument));
+            Entry.Elements['user'] := JStr(W2U(Jobs^[I].pUserName));
+            Entry.Elements['machine'] := JStr(W2U(Jobs^[I].pMachineName));
             Entry.Elements['status'] := TJSONInt64Number.Create(Jobs^[I].Status);
-            Entry.Elements['statusText'] := TJSONString.Create(W2A(Jobs^[I].pStatusText));
+            Entry.Elements['statusText'] := JStr(W2U(Jobs^[I].pStatus));
             Entry.Elements['totalPages'] := TJSONInt64Number.Create(Jobs^[I].TotalPages);
+            Entry.Elements['pagesPrinted'] := TJSONInt64Number.Create(Jobs^[I].PagesPrinted);
             Entry.Elements['position'] := TJSONInt64Number.Create(Jobs^[I].Position);
+            if Jobs^[I].Submitted[0] > 0 then
+              Entry.Elements['submitted'] := TJSONString.Create(Format(
+                '%.4d-%.2d-%.2dT%.2d:%.2d:%.2d',
+                [Jobs^[I].Submitted[0], Jobs^[I].Submitted[1],
+                 Jobs^[I].Submitted[3], Jobs^[I].Submitted[4],
+                 Jobs^[I].Submitted[5], Jobs^[I].Submitted[6]]))
+            else
+              Entry.Elements['submitted'] := TJSONNull.Create;
             Arr.Add(Entry);
             Entry := nil;
           except
@@ -527,19 +526,18 @@ end;
 
 type
   TSoftRec = record
-    Name: String;
-    Version: String;
-    Publisher: String;
-    InstallDate: String;
-    InstallLocation: String;
+    Name: WideString;
+    Version: WideString;
+    Publisher: WideString;
+    InstallDate: WideString;
+    InstallLocation: WideString;
     Scope: String;
   end;
   TSoftArray = array of TSoftRec;
 
-{ Wide registry reads: TRegistry.ReadString returns UTF-8 bytes on this
-  FPC setup, which the wire serializer then double-encodes (mojibake in
-  accented program names). Reading UTF-16 directly and converting with
-  WideToAcp matches the rest of the agent. }
+{ Wide registry reads kept as WideString end to end and emitted via
+  JStr (Unicode JSON strings): going through the AnsiString codepage
+  round-trip mojibakes accented program names. }
 function RegOpenKeyExW(hKey: HKEY; subKey: PWideChar; options: DWORD;
   sam: DWORD; out result: HKEY): LongInt; stdcall;
   external 'advapi32.dll' name 'RegOpenKeyExW';
@@ -557,7 +555,7 @@ function RegCloseKey(hKey: HKEY): LongInt; stdcall;
 const
   KEY_READ_ADM = $20019; // KEY_READ (standard rights + query/enumerate)
 
-function RegReadWide(hKey: HKEY; const Name: String): String;
+function RegReadWide(hKey: HKEY; const Name: String): WideString;
 var
   Typ, Size: DWORD;
   Buf: PWideChar;
@@ -575,7 +573,7 @@ begin
     Size := SizeOf(DwordVal);
     if RegQueryValueExW(hKey, PWideChar(WideString(Name)), nil, Typ,
       @DwordVal, Size) = 0 then
-      Result := IntToStr(DwordVal);
+      Result := WideString(IntToStr(DwordVal));
     Exit;
   end;
   if (Typ <> 1) and (Typ <> 2) then Exit; // REG_SZ / REG_EXPAND_SZ only
@@ -587,7 +585,7 @@ begin
     SetString(WStr, Buf, Size div 2);
     while (Length(WStr) > 0) and (WStr[Length(WStr)] = #0) do
       SetLength(WStr, Length(WStr) - 1);
-    Result := W2A1252(WStr);
+    Result := WStr;
   finally
     FreeMem(Buf);
   end;
@@ -601,7 +599,7 @@ var
   NameBuf: array[0..255] of WideChar;
   NameLen: DWORD;
   SubName: WideString;
-  Nm: String;
+  Nm: WideString;
 begin
   if RegOpenKeyExW(Root, PWideChar(BasePath), 0, KEY_READ_ADM, hBase) <> 0 then Exit;
   try
@@ -636,6 +634,7 @@ end;
 procedure SoftwareListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 var
   Filter, Scope: String;
+  FilterW: WideString;
   Top: Integer;
   Items, Filtered: TSoftArray;
   Seen: TStringList;
@@ -647,6 +646,7 @@ var
   Root, Meta: TJSONObject;
 begin
   Filter := LowerCase(JS_Str(Params, 'filter', ''));
+  FilterW := AcpToWide(RawByteString(Filter));
   Scope := LowerCase(JS_Str(Params, 'scope', 'machine'));
   Top := Integer(JS_Int(Params, 'top', 200));
   if Top < 1 then Top := 1;
@@ -669,10 +669,11 @@ begin
   try
     for I := 0 to High(Items) do
     begin
-      Key := LowerCase(Items[I].Name) + '|' + LowerCase(Items[I].Version);
+      Key := UTF8Encode(LowerCase(Items[I].Name)) + '|' +
+        UTF8Encode(LowerCase(Items[I].Version));
       if Seen.IndexOf(Key) >= 0 then Continue;
       Seen.Add(Key);
-      if (Filter <> '') and (Pos(Filter, LowerCase(Items[I].Name)) = 0) then Continue;
+      if (Filter <> '') and (Pos(FilterW, LowerCase(Items[I].Name)) = 0) then Continue;
       SetLength(Filtered, Length(Filtered) + 1);
       Filtered[High(Filtered)] := Items[I];
     end;
@@ -698,21 +699,21 @@ begin
   begin
     if I >= Top then Break;
     Entry := TJSONObject.Create;
-    Entry.Elements['name'] := TJSONString.Create(Filtered[I].Name);
+    Entry.Elements['name'] := JStr(Filtered[I].Name);
     if Filtered[I].Version <> '' then
-      Entry.Elements['version'] := TJSONString.Create(Filtered[I].Version)
+      Entry.Elements['version'] := JStr(Filtered[I].Version)
     else
       Entry.Elements['version'] := TJSONNull.Create;
     if Filtered[I].Publisher <> '' then
-      Entry.Elements['publisher'] := TJSONString.Create(Filtered[I].Publisher)
+      Entry.Elements['publisher'] := JStr(Filtered[I].Publisher)
     else
       Entry.Elements['publisher'] := TJSONNull.Create;
     if Filtered[I].InstallDate <> '' then
-      Entry.Elements['installDate'] := TJSONString.Create(Filtered[I].InstallDate)
+      Entry.Elements['installDate'] := JStr(Filtered[I].InstallDate)
     else
       Entry.Elements['installDate'] := TJSONNull.Create;
     if Filtered[I].InstallLocation <> '' then
-      Entry.Elements['installLocation'] := TJSONString.Create(Filtered[I].InstallLocation)
+      Entry.Elements['installLocation'] := JStr(Filtered[I].InstallLocation)
     else
       Entry.Elements['installLocation'] := TJSONNull.Create;
     Entry.Elements['scope'] := TJSONString.Create(Filtered[I].Scope);
