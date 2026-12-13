@@ -1451,11 +1451,15 @@ begin
     S.StdErrRead := ErrR2;
     NulHandle := CreateFile('NUL', GENERIC_READ, FILE_SHARE_READ or FILE_SHARE_WRITE,
       nil, OPEN_EXISTING, 0, 0);
+    { Camera: no dshow input framerate (fixed-rate webcams, e.g. 30 fps,
+      reject the negotiation with "Could not set video options / I/O
+      error"); capture native and downsample with the fps filter. }
     if SrcNorm = 'camera' then
-      CmdLine := QuoteArg(Ffmpeg) + ' -hide_banner -loglevel warning -f dshow -framerate ' +
-        WideString(IntToStr(Fps)) + ' -i video="' + WideString(Device) +
+      CmdLine := QuoteArg(Ffmpeg) + ' -hide_banner -loglevel warning -f dshow' +
+        ' -i video="' + WideString(Device) +
         '" -vf scale=''min(' + WideString(IntToStr(MaxWidth)) +
-        ',iw)'':-2 -q:v ' + WideString(IntToStr(QualityToQscale(Quality))) +
+        ',iw)'':-2,fps=' + WideString(IntToStr(Fps)) +
+        ' -q:v ' + WideString(IntToStr(QualityToQscale(Quality))) +
         ' -f image2pipe -c:v mjpeg -'
     else
       CmdLine := QuoteArg(Ffmpeg) + ' -hide_banner -loglevel warning -f gdigrab -framerate ' +
