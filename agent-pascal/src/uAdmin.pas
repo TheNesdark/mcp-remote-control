@@ -575,6 +575,8 @@ begin
     if RegQueryValueExW(hKey, PWideChar(WideString(Name)), nil, Typ,
       Buf, Size) <> 0 then Exit;
     SetString(WStr, Buf, Size div 2);
+    while (Length(WStr) > 0) and (WStr[Length(WStr)] = #0) do
+      SetLength(WStr, Length(WStr) - 1);
     Result := WideToAcp(WStr);
   finally
     FreeMem(Buf);
