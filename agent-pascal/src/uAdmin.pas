@@ -22,7 +22,7 @@ procedure SoftwareListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOut
 implementation
 
 uses
-  Windows, Registry, uJx, uLog, uProc, jsonparser;
+  Windows, uJx, uLog, uProc, jsonparser;
 
 { ---------------- WinSpool ---------------- }
 
@@ -55,6 +55,7 @@ type
 
   TJobInfo1W = record
     JobId: Cardinal;
+    Pad: Cardinal; // explicit: keeps pDocument at offset 8 under any PACKRECORDS setting
     pDocument: PWideChar;
     pMachineName: PWideChar;
     pPrinterName: PWideChar;
@@ -505,62 +506,98 @@ type
   end;
   TSoftArray = array of TSoftRec;
 
-function RegValueString(R: TRegistry; const Name: String): String;
+{ Wide registry reads: TRegistry.ReadString returns UTF-8 bytes on this
+  FPC setup, which the wire serializer then double-encodes (mojibake in
+  accented program names). Reading UTF-16 directly and converting with
+  WideToAcp matches the rest of the agent. }
+function RegOpenKeyExW(hKey: HKEY; subKey: PWideChar; options: DWORD;
+  sam: DWORD; out result: HKEY): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegOpenKeyExW';
+function RegEnumKeyExW(hKey: HKEY; index: DWORD; name: PWideChar;
+  var nameLen: DWORD; reserved: LPDWORD; classBuf: PWideChar;
+  classLen: LPDWORD; ft: PFileTime): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegEnumKeyExW';
+function RegQueryValueExW(hKey: HKEY; valueName: PWideChar;
+  reserved: Pointer; out typ: DWORD; data: Pointer;
+  var size: DWORD): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegQueryValueExW';
+function RegCloseKey(hKey: HKEY): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegCloseKey';
+
+const
+  KEY_READ_ADM = $20019; // KEY_READ (standard rights + query/enumerate)
+
+function RegReadWide(hKey: HKEY; const Name: String): String;
+var
+  Typ, Size: DWORD;
+  Buf: PWideChar;
+  DwordVal: Cardinal;
+  WStr: WideString;
 begin
   Result := '';
+  Typ := 0;
+  Size := 0;
+  if RegQueryValueExW(hKey, PWideChar(WideString(Name)), nil, Typ,
+    nil, Size) <> 0 then Exit;
+  if Typ = 4 then // REG_DWORD
+  begin
+    DwordVal := 0;
+    Size := SizeOf(DwordVal);
+    if RegQueryValueExW(hKey, PWideChar(WideString(Name)), nil, Typ,
+      @DwordVal, Size) = 0 then
+      Result := IntToStr(DwordVal);
+    Exit;
+  end;
+  if (Typ <> 1) and (Typ <> 2) then Exit; // REG_SZ / REG_EXPAND_SZ only
+  if Size = 0 then Exit;
+  GetMem(Buf, Size);
   try
-    if R.ValueExists(Name) then
-      Result := R.ReadString(Name);
-  except
-    try
-      Result := IntToStr(R.ReadInteger(Name));
-    except
-      Result := '';
-    end;
+    if RegQueryValueExW(hKey, PWideChar(WideString(Name)), nil, Typ,
+      Buf, Size) <> 0 then Exit;
+    SetString(WStr, Buf, Size div 2);
+    Result := WideToAcp(WStr);
+  finally
+    FreeMem(Buf);
   end;
 end;
 
-procedure CollectUninstall(const BasePath: String; const Scope: String;
-  var Items: TSoftArray);
+procedure CollectUninstall(Root: HKEY; const BasePath: WideString;
+  const Scope: String; var Items: TSoftArray);
 var
-  R: TRegistry;
-  Names: TStringList;
-  I: Integer;
-  Nm, Ver, Pub: String;
+  hBase, hSub: HKEY;
+  Idx: DWORD;
+  NameBuf: array[0..255] of WideChar;
+  NameLen: DWORD;
+  SubName: WideString;
+  Nm: String;
 begin
-  R := TRegistry.Create;
+  if RegOpenKeyExW(Root, PWideChar(BasePath), 0, KEY_READ_ADM, hBase) <> 0 then Exit;
   try
-    R.RootKey := HKEY_CURRENT_USER;
-    if Scope = 'machine' then R.RootKey := HKEY_LOCAL_MACHINE;
-    if not R.OpenKeyReadOnly(BasePath) then Exit;
-    Names := TStringList.Create;
-    try
-      R.GetKeyNames(Names);
-    finally
-      R.CloseKey;
-    end;
-    for I := 0 to Names.Count - 1 do
+    Idx := 0;
+    while True do
     begin
-      if not R.OpenKeyReadOnly(BasePath + '\' + Names[I]) then Continue;
+      NameLen := Length(NameBuf);
+      FillChar(NameBuf, SizeOf(NameBuf), 0);
+      if RegEnumKeyExW(hBase, Idx, @NameBuf[0], NameLen, nil, nil, nil, nil) <> 0 then Break;
+      Inc(Idx);
+      SubName := WideString(PWideChar(@NameBuf[0]));
+      if RegOpenKeyExW(hBase, PWideChar(SubName), 0, KEY_READ_ADM, hSub) <> 0 then Continue;
       try
-        Nm := RegValueString(R, 'DisplayName');
+        Nm := RegReadWide(hSub, 'DisplayName');
         if Nm = '' then Continue;
-        Ver := RegValueString(R, 'DisplayVersion');
-        Pub := RegValueString(R, 'Publisher');
         SetLength(Items, Length(Items) + 1);
         Items[High(Items)].Name := Nm;
-        Items[High(Items)].Version := Ver;
-        Items[High(Items)].Publisher := Pub;
-        Items[High(Items)].InstallDate := RegValueString(R, 'InstallDate');
-        Items[High(Items)].InstallLocation := RegValueString(R, 'InstallLocation');
+        Items[High(Items)].Version := RegReadWide(hSub, 'DisplayVersion');
+        Items[High(Items)].Publisher := RegReadWide(hSub, 'Publisher');
+        Items[High(Items)].InstallDate := RegReadWide(hSub, 'InstallDate');
+        Items[High(Items)].InstallLocation := RegReadWide(hSub, 'InstallLocation');
         Items[High(Items)].Scope := Scope;
       finally
-        R.CloseKey;
+        RegCloseKey(hSub);
       end;
     end;
-    Names.Free;
   finally
-    R.Free;
+    RegCloseKey(hBase);
   end;
 end;
 
@@ -585,11 +622,14 @@ begin
   SetLength(Items, 0);
   if Scope <> 'user' then
   begin
-    CollectUninstall('\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'machine', Items);
-    CollectUninstall('\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'machine', Items);
+    CollectUninstall(HKEY_LOCAL_MACHINE,
+      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'machine', Items);
+    CollectUninstall(HKEY_LOCAL_MACHINE,
+      'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'machine', Items);
   end;
   if Scope <> 'machine' then
-    CollectUninstall('\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'user', Items);
+    CollectUninstall(HKEY_CURRENT_USER,
+      'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'user', Items);
 
   Seen := TStringList.Create;
   Seen.CaseSensitive := False;
