@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { AGENT_PATH, MAX_FRAME_BYTES } from "@mrc/shared";
 import { AuditLog } from "./audit.ts";
-import { screenshotBaseUrl, type ServerConfig } from "./config.ts";
+import { screenshotBaseUrl, streamBaseUrl, type ServerConfig } from "./config.ts";
 import { Hub, type WsData } from "./hub.ts";
 import { logger, setLogLevel } from "./log.ts";
 import { createMcpHttpHandler, MCP_HTTP_PATH } from "./mcp-http.ts";
@@ -274,7 +274,7 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
       screenshotDir: config.screenshotDir,
       screenshotKeep: config.screenshotKeep,
       screenshotBaseUrl: screenshotBaseUrl(config),
-      streamBaseUrl: screenshotBaseUrl(config),
+      streamBaseUrl: streamBaseUrl(config),
       audit,
       bearerToken: config.token,
     });

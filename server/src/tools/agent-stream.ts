@@ -6,8 +6,9 @@ import { toolError } from "./util.ts";
 
 /**
  * Returns a live MJPEG stream URL for an agent's screen (or camera). The URL
- * is served by the MCP HTTP face; open it in a browser or point a video
- * player at it. No frames are stored on the server.
+ * is served by the hub on its main port (8787 by default, the same face the
+ * agents connect to); open it in a browser or point a video player at it.
+ * No frames are stored on the server.
  */
 export function registerAgentStream(
   server: McpServer,
@@ -21,12 +22,11 @@ export function registerAgentStream(
       title: "Live MJPEG stream of a remote agent's screen or camera",
       description:
         "Return a URL that streams a remote machine's primary monitor (or " +
-        "camera, where the agent build supports it) live as MJPEG over the " +
-        "MCP HTTP face. Open the URL in a browser or any MJPEG-capable player. " +
+        "camera, where the agent build supports it) live as MJPEG from the " +
+        "hub's main port. Open the URL in a browser or any MJPEG-capable player. " +
         "The agent captures continuously (ffmpeg gdigrab/dshow) and pushes " +
         "frames; older agent builds fall back to the hub polling screenshot " +
-        "(≈5 fps). No frames are stored on the server. Requires the MCP HTTP " +
-        "face (MRC_MCP_HTTP_PORT) to be enabled.",
+        "(≈5 fps). No frames are stored on the server.",
       inputSchema: {
         agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
         source: z.enum(["screen", "camera"]).optional().describe("screen (default) or camera."),

@@ -31,7 +31,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { argFlag, argString, parseArgv } from "@mrc/shared/args";
-import { loadConfig, screenshotBaseUrl } from "./config.ts";
+import { loadConfig, screenshotBaseUrl, streamBaseUrl } from "./config.ts";
 import { logger, setLogLevel } from "./log.ts";
 import { createService } from "./service.ts";
 import { registerTools } from "./tools/index.ts";
@@ -59,6 +59,7 @@ if (!noStdio) {
     screenshotDir: config.screenshotDir,
     screenshotKeep: config.screenshotKeep,
     screenshotBaseUrl: screenshotBaseUrl(config),
+    streamBaseUrl: streamBaseUrl(config),
     audit: service.audit,
   });
 

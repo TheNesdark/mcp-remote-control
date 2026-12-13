@@ -192,3 +192,30 @@ export function screenshotBaseUrl(config: ServerConfig): string {
   const scheme = config.tlsCertPath && config.tlsKeyPath ? "https" : "http";
   return `${scheme}://${host}:${config.mcpHttpPort}`;
 }
+
+/**
+ * Base URL a client should use for live streams. Unlike screenshots (served
+ * only on the MCP HTTP face), `/stream/...` is served by BOTH faces, so it is
+ * announced on the main hub port (8787) — the MCP HTTP port (8788) is not
+ * published in every deployment (e.g. Dokploy only exposes 8787). When
+ * MRC_PUBLIC_URL carries an explicit port it is replaced with the hub port;
+ * a port-less public URL (behind a proxy on 80/443) is kept verbatim.
+ */
+export function streamBaseUrl(config: ServerConfig): string {
+  if (config.publicUrl) {
+    try {
+      const url = new URL(config.publicUrl);
+      if (url.port) url.port = String(config.port);
+      url.pathname = "";
+      url.search = "";
+      url.hash = "";
+      return url.toString().replace(/\/+$/, "");
+    } catch {
+      // Not a URL: fall through to the derived base below.
+    }
+  }
+  const host = config.host;
+  if (!host || host === "0.0.0.0" || host === "::") return "";
+  const scheme = config.tlsCertPath && config.tlsKeyPath ? "https" : "http";
+  return `${scheme}://${host}:${config.port}`;
+}

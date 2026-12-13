@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, screenshotBaseUrl } from "../../server/src/config.ts";
+import { loadConfig, screenshotBaseUrl, streamBaseUrl } from "../../server/src/config.ts";
 import { handleScreenshotRequest, SCREENSHOT_HTTP_PREFIX } from "../../server/src/screenshots-http.ts";
 
 const TOKEN = "test-token-123";
@@ -90,4 +90,24 @@ test("screenshotBaseUrl derives from a concrete bind host + MCP port", () => {
 test("screenshotBaseUrl is empty when the bind address is a wildcard", () => {
   const config = loadConfig({ MRC_HOST: "0.0.0.0", MRC_MCP_HTTP_PORT: "8788" } as NodeJS.ProcessEnv);
   expect(screenshotBaseUrl(config)).toBe("");
+});
+
+test("streamBaseUrl rewrites an explicit public port to the main hub port", () => {
+  const config = loadConfig({ MRC_PUBLIC_URL: "http://192.168.1.192:8788/", MRC_HOST: "0.0.0.0" } as NodeJS.ProcessEnv);
+  expect(streamBaseUrl(config)).toBe("http://192.168.1.192:8787");
+});
+
+test("streamBaseUrl derives from a concrete bind host + main port", () => {
+  const config = loadConfig({ MRC_HOST: "192.168.1.192", MRC_MCP_HTTP_PORT: "8788" } as NodeJS.ProcessEnv);
+  expect(streamBaseUrl(config)).toBe("http://192.168.1.192:8787");
+});
+
+test("streamBaseUrl keeps a port-less public URL (proxy on 80/443) verbatim", () => {
+  const config = loadConfig({ MRC_PUBLIC_URL: "https://hub.example.com" } as NodeJS.ProcessEnv);
+  expect(streamBaseUrl(config)).toBe("https://hub.example.com");
+});
+
+test("streamBaseUrl is empty when the bind address is a wildcard", () => {
+  const config = loadConfig({ MRC_HOST: "0.0.0.0", MRC_MCP_HTTP_PORT: "8788" } as NodeJS.ProcessEnv);
+  expect(streamBaseUrl(config)).toBe("");
 });

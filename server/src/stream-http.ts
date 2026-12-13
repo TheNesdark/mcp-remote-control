@@ -1,10 +1,11 @@
 /**
- * Live MJPEG streaming over the MCP HTTP face.
+ * Live MJPEG streaming over HTTP. The route is served by both hub faces
+ * (main port and MCP HTTP face); announced stream URLs use the main port.
  *
  *   curl -N -H "Authorization: Bearer ***" \
- *        http://<server>:8788/stream/<agent>                    # screen, 10 fps
+ *        http://<server>:8787/stream/<agent>                    # screen, 10 fps
  *   curl -N -H "Authorization: Bearer ***" \
- *        "http://<server>:8788/stream/<agent>/camera?fps=15&quality=70&maxWidth=1280"
+ *        "http://<server>:8787/stream/<agent>/camera?fps=15&quality=70&maxWidth=1280"
  *
  * Agents whose build advertises the `stream` capability capture continuously
  * (ffmpeg gdigrab/dshow) and push frames over their WebSocket; the hub
