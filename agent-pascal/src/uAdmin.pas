@@ -20,6 +20,11 @@ procedure PrintersTestPageJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJo
 procedure SoftwareListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure DevicesProblemsJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure HealthWindowsJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure PrintersAddJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure PrintersRemoveJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure RegistryGetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure RegistrySetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure RegistryDeleteJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 
 implementation
 
@@ -949,6 +954,364 @@ begin
     JS_BoolTrue(Data, 'rebootRequired'));
   Outc := OutcomeOk(Meta);
   Data.Free;
+end;
+
+{ ---------------- printers add/remove ---------------- }
+
+function SpoolAddPrinterConnection(name: PWideChar): BOOL; stdcall;
+  external 'winspool.drv' name 'AddPrinterConnectionW';
+function SpoolAddPrinter(server: PWideChar; level: DWORD;
+  info: Pointer): THandle; stdcall;
+  external 'winspool.drv' name 'AddPrinterW';
+function SpoolDeletePrinter(hPrinter: THandle): BOOL; stdcall;
+  external 'winspool.drv' name 'DeletePrinter';
+
+procedure PrintersAddJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Conn, PrinterName, DriverName, PortName, Location, ShareName: String;
+  Shared: Boolean;
+  Info: TPrinterInfo2W;
+  WName, WPort, WDriver, WLoc, WShare: WideString;
+  H: THandle;
+  Meta: TJSONObject;
+begin
+  Conn := JS_Str(Params, 'connection', '');
+  if Conn <> '' then
+  begin
+    if not SpoolAddPrinterConnection(PWideChar(WideString(Conn))) then
+    begin
+      Outc := OutcomeFail(SpoolFail('AddPrinterConnection'));
+      Exit;
+    end;
+    Meta := TJSONObject.Create;
+    Meta.Elements['printer'] := TJSONString.Create(Conn);
+    Meta.Elements['added'] := TJSONBoolean.Create(True);
+    Meta.Elements['connection'] := TJSONBoolean.Create(True);
+    Outc := OutcomeOk(Meta);
+    Exit;
+  end;
+  PrinterName := JS_Str(Params, 'printer', '');
+  DriverName := JS_Str(Params, 'driver', '');
+  PortName := JS_Str(Params, 'port', '');
+  Location := JS_Str(Params, 'location', '');
+  ShareName := JS_Str(Params, 'shareName', '');
+  Shared := JS_BoolTrue(Params, 'shared');
+  if PrinterName = '' then
+  begin
+    Outc := OutcomeFail('printers.add: printer: Required');
+    Exit;
+  end;
+  if DriverName = '' then
+  begin
+    Outc := OutcomeFail('printers.add: driver: Required for a local/network printer (or use connection for a shared queue)');
+    Exit;
+  end;
+  if PortName = '' then
+  begin
+    Outc := OutcomeFail('printers.add: port: Required for a local/network printer (or use connection for a shared queue)');
+    Exit;
+  end;
+  WName := WideString(PrinterName);
+  WPort := WideString(PortName);
+  WDriver := WideString(DriverName);
+  WLoc := WideString(Location);
+  WShare := WideString(ShareName);
+  FillChar(Info, SizeOf(Info), 0);
+  Info.pPrinterName := PWideChar(WName);
+  Info.pPortName := PWideChar(WPort);
+  Info.pDriverName := PWideChar(WDriver);
+  Info.pLocation := PWideChar(WLoc);
+  Info.pShareName := PWideChar(WShare);
+  if Shared then Info.Attributes := Info.Attributes or PRINTER_ATTRIBUTE_SHARED;
+  H := SpoolAddPrinter(nil, 2, @Info);
+  if H = 0 then
+  begin
+    Outc := OutcomeFail(SpoolFail('AddPrinter'));
+    Exit;
+  end;
+  SpoolClosePrinter(H);
+  Meta := TJSONObject.Create;
+  Meta.Elements['printer'] := TJSONString.Create(PrinterName);
+  Meta.Elements['added'] := TJSONBoolean.Create(True);
+  Outc := OutcomeOk(Meta);
+end;
+
+procedure PrintersRemoveJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Printer: String;
+  H: THandle;
+  Meta: TJSONObject;
+begin
+  Printer := JS_Str(Params, 'printer', '');
+  if Printer = '' then
+  begin
+    Outc := OutcomeFail('printers.remove: printer: Required');
+    Exit;
+  end;
+  if SameText(Printer, DefaultPrinterName) then
+  begin
+    Outc := OutcomeFail('printers.remove: cannot remove the default printer (set another default first)');
+    Exit;
+  end;
+  if not OpenPrinterOrFail(Printer, H, Outc) then Exit;
+  try
+    if not SpoolDeletePrinter(H) then
+    begin
+      Outc := OutcomeFail(SpoolFail('DeletePrinter'));
+      Exit;
+    end;
+    Meta := TJSONObject.Create;
+    Meta.Elements['printer'] := TJSONString.Create(Printer);
+    Meta.Elements['removed'] := TJSONBoolean.Create(True);
+    Outc := OutcomeOk(Meta);
+  finally
+    SpoolClosePrinter(H);
+  end;
+end;
+
+{ ---------------- registry (guarded) ---------------- }
+
+function RegCreateKeyExW(hKey: HKEY; subKey: PWideChar; options: DWORD;
+  sam: DWORD; out result: HKEY): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegCreateKeyExW';
+function RegSetValueExW(hKey: HKEY; valueName: PWideChar; reserved: DWORD;
+  typ: DWORD; data: Pointer; size: DWORD): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegSetValueExW';
+function RegDeleteValueW(hKey: HKEY; valueName: PWideChar): LongInt; stdcall;
+  external 'advapi32.dll' name 'RegDeleteValueW';
+
+const
+  KEY_WRITE_ADM = $00020006; // KEY_SET_VALUE | KEY_CREATE_SUB_KEY | STANDARD_RIGHTS_WRITE-ish composite
+
+{ Guardrail: only SOFTWARE subtrees of HKCU/HKLM are reachable. }
+function RegistryTarget(Params: TJSONData; Writable: Boolean;
+  out Root: HKEY; out Path: String; out KeyHandle: HKEY): Boolean;
+var
+  RootStr, P: String;
+  Up: String;
+  WPath: WideString;
+  Err: LongInt;
+begin
+  Result := False;
+  RootStr := UpperCase(JS_Str(Params, 'root', 'HKCU'));
+  Path := JS_Str(Params, 'path', '');
+  while (Length(Path) > 0) and (Path[1] = '\') do Delete(Path, 1, 1);
+  Up := UpperCase(Path);
+  if (Up <> 'SOFTWARE') and (Pos('SOFTWARE\', Up) <> 1) then Exit;
+  if RootStr = 'HKLM' then
+    Root := HKEY_LOCAL_MACHINE
+  else if RootStr = 'HKCU' then
+    Root := HKEY_CURRENT_USER
+  else
+    Exit;
+  WPath := WideString(Path);
+  KeyHandle := 0;
+  if Writable then
+    Err := RegCreateKeyExW(Root, PWideChar(WPath), 0, KEY_WRITE_ADM, KeyHandle)
+  else
+    Err := RegOpenKeyExW(Root, PWideChar(WPath), 0, KEY_READ_ADM, KeyHandle);
+  Result := Err = 0;
+end;
+
+procedure RegistryGetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Root: HKEY;
+  Path, Name: String;
+  HK: HKEY;
+  Typ, Size: DWORD;
+  Buf: PByte;
+  WStr: WideString;
+  DwordVal: Cardinal;
+  Hex, TypeName: String;
+  I: Integer;
+  RootObj, Meta: TJSONObject;
+begin
+  Name := JS_Str(Params, 'name', '');
+  if Name = '' then
+  begin
+    Outc := OutcomeFail('registry.get: name: Required');
+    Exit;
+  end;
+  if not RegistryTarget(Params, False, Root, Path, HK) then
+  begin
+    Outc := OutcomeFail('registry.get: path not allowed or key not found (only HKCU\\Software\\* and HKLM\\SOFTWARE\\* are readable)');
+    Exit;
+  end;
+  try
+    Typ := 0;
+    Size := 0;
+    if RegQueryValueExW(HK, PWideChar(WideString(Name)), nil, Typ, nil, Size) <> 0 then
+    begin
+      Outc := OutcomeFail('registry.get: value not found: ' + Name);
+      Exit;
+    end;
+    RootObj := TJSONObject.Create;
+    if Root = HKEY_LOCAL_MACHINE then
+      RootObj.Elements['root'] := TJSONString.Create('HKLM')
+    else
+      RootObj.Elements['root'] := TJSONString.Create('HKCU');
+    RootObj.Elements['path'] := TJSONString.Create(Path);
+    RootObj.Elements['name'] := TJSONString.Create(Name);
+    case Typ of
+      1: TypeName := 'REG_SZ';
+      2: TypeName := 'REG_EXPAND_SZ';
+      3: TypeName := 'REG_BINARY';
+      4: TypeName := 'REG_DWORD';
+    else
+      TypeName := 'type-' + IntToStr(Integer(Typ));
+    end;
+    RootObj.Elements['type'] := TJSONString.Create(TypeName);
+    if Typ = 4 then
+    begin
+      DwordVal := 0;
+      Size := SizeOf(DwordVal);
+      if RegQueryValueExW(HK, PWideChar(WideString(Name)), nil, Typ,
+        @DwordVal, Size) = 0 then
+        RootObj.Elements['value'] := TJSONInt64Number.Create(DwordVal);
+    end
+    else if (Typ = 1) or (Typ = 2) then
+    begin
+      if Size > 65536 then
+      begin
+        Outc := OutcomeFail('registry.get: value too large (' +
+          IntToStr(Integer(Size)) + ' bytes)');
+        RootObj.Free;
+        Exit;
+      end;
+      GetMem(Buf, Size);
+      try
+        if RegQueryValueExW(HK, PWideChar(WideString(Name)), nil, Typ,
+          Buf, Size) = 0 then
+        begin
+          SetString(WStr, PWideChar(Buf), Size div 2);
+          while (Length(WStr) > 0) and (WStr[Length(WStr)] = #0) do
+            SetLength(WStr, Length(WStr) - 1);
+          RootObj.Elements['value'] := TJSONString.Create(WideToAcp(WStr));
+        end;
+      finally
+        FreeMem(Buf);
+      end;
+    end
+    else if Typ = 3 then
+    begin
+      if Size > 4096 then
+      begin
+        Outc := OutcomeFail('registry.get: binary value too large (' +
+          IntToStr(Integer(Size)) + ' bytes)');
+        RootObj.Free;
+        Exit;
+      end;
+      GetMem(Buf, Size);
+      try
+        Hex := '';
+        if RegQueryValueExW(HK, PWideChar(WideString(Name)), nil, Typ,
+          Buf, Size) = 0 then
+          for I := 0 to Integer(Size) - 1 do
+            Hex := Hex + IntToHex(Buf[I], 2);
+        RootObj.Elements['value'] := TJSONString.Create(Hex);
+      finally
+        FreeMem(Buf);
+      end;
+    end
+    else
+    begin
+      Outc := OutcomeFail('registry.get: unsupported value type ' + TypeName);
+      RootObj.Free;
+      Exit;
+    end;
+    Ctx.StdoutJson(RootObj);
+    RootObj.Free;
+    Meta := TJSONObject.Create;
+    Meta.Elements['type'] := TJSONString.Create(TypeName);
+    Outc := OutcomeOk(Meta);
+  finally
+    RegCloseKey(HK);
+  end;
+end;
+
+procedure RegistrySetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Root: HKEY;
+  Path, Name, TypStr, ValStr: String;
+  HK: HKEY;
+  Typ: DWORD;
+  WVal: WideString;
+  DwordVal: Cardinal;
+  Err: LongInt;
+  Meta: TJSONObject;
+begin
+  Name := JS_Str(Params, 'name', '');
+  TypStr := LowerCase(JS_Str(Params, 'type', 'string'));
+  if Name = '' then
+  begin
+    Outc := OutcomeFail('registry.set: name: Required');
+    Exit;
+  end;
+  if not RegistryTarget(Params, True, Root, Path, HK) then
+  begin
+    Outc := OutcomeFail('registry.set: path not allowed or cannot create (only HKCU\\Software\\* and HKLM\\SOFTWARE\\* are writable)');
+    Exit;
+  end;
+  try
+    if TypStr = 'dword' then
+    begin
+      DwordVal := Cardinal(JS_Int(Params, 'value', 0));
+      Err := RegSetValueExW(HK, PWideChar(WideString(Name)), 0, 4,
+        @DwordVal, SizeOf(DwordVal));
+      Typ := 4;
+    end
+    else
+    begin
+      ValStr := JS_Str(Params, 'value', '');
+      WVal := AcpToWide(RawByteString(ValStr));
+      if TypStr = 'expand' then Typ := 2 else Typ := 1;
+      Err := RegSetValueExW(HK, PWideChar(WideString(Name)), 0, Typ,
+        PWideChar(WVal), (Length(WVal) + 1) * 2);
+    end;
+    if Err <> 0 then
+    begin
+      Outc := OutcomeFail('registry.set: RegSetValueExW failed (error ' +
+        IntToStr(Integer(Err)) + ')');
+      Exit;
+    end;
+    Meta := TJSONObject.Create;
+    Meta.Elements['set'] := TJSONBoolean.Create(True);
+    Outc := OutcomeOk(Meta);
+  finally
+    RegCloseKey(HK);
+  end;
+end;
+
+procedure RegistryDeleteJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Root: HKEY;
+  Path, Name: String;
+  HK: HKEY;
+  Meta: TJSONObject;
+begin
+  Name := JS_Str(Params, 'name', '');
+  if Name = '' then
+  begin
+    Outc := OutcomeFail('registry.delete: name: Required');
+    Exit;
+  end;
+  if not RegistryTarget(Params, True, Root, Path, HK) then
+  begin
+    Outc := OutcomeFail('registry.delete: path not allowed or cannot open (only HKCU\\Software\\* and HKLM\\SOFTWARE\\* are writable)');
+    Exit;
+  end;
+  try
+    if RegDeleteValueW(HK, PWideChar(WideString(Name))) <> 0 then
+    begin
+      Outc := OutcomeFail('registry.delete: value not found or access denied: ' + Name);
+      Exit;
+    end;
+    Meta := TJSONObject.Create;
+    Meta.Elements['deleted'] := TJSONBoolean.Create(True);
+    Outc := OutcomeOk(Meta);
+  finally
+    RegCloseKey(HK);
+  end;
 end;
 
 end.

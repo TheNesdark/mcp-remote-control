@@ -13,10 +13,16 @@ import { registerJobTool } from "./job-tool.ts";
 
 export interface PrintersArgs {
   agent: string;
-  operation: "list" | "jobs" | "pause" | "resume" | "cancelJob" | "setDefault" | "testPage";
+  operation: "list" | "jobs" | "pause" | "resume" | "cancelJob" | "setDefault" | "testPage" | "add" | "remove";
   printer?: string;
   jobId?: number;
   all?: boolean;
+  connection?: string;
+  driver?: string;
+  port?: string;
+  location?: string;
+  shareName?: string;
+  shared?: boolean;
 }
 
 const JOB_BY_OP: Record<PrintersArgs["operation"], string> = {
@@ -27,6 +33,8 @@ const JOB_BY_OP: Record<PrintersArgs["operation"], string> = {
   cancelJob: "printers.cancelJob",
   setDefault: "printers.setDefault",
   testPage: "printers.testPage",
+  add: "printers.add",
+  remove: "printers.remove",
 };
 
 export function registerAgentPrinters(server: McpServer, hub: Hub, audit: AuditLog | null = null): void {
@@ -39,34 +47,62 @@ export function registerAgentPrinters(server: McpServer, hub: Hub, audit: AuditL
       "decoded status flags and queued job count). 'jobs' lists the queue of one printer. " +
       "'pause'/'resume' hold or release a printer. 'cancelJob' cancels one job by jobId, or every " +
       "queued job with all=true. 'setDefault' makes a printer the default. 'testPage' submits the " +
-      "standard Windows test page (printui /k) — it physically prints. Requires a Pascal agent " +
-      "build with printers.* jobs.",
+      "standard Windows test page (printui /k) — it physically prints. 'add' installs a printer: either " +
+      "connection='\\\\server\\share' for a shared queue, or printer+driver+port for a local/network " +
+      "printer (driver must already be installed; adding may require elevation). 'remove' deletes a " +
+      "printer (not the default one). Pause/resume may require elevation on standard-user machines. " +
+      "Requires a Pascal agent build with printers.* jobs.",
     inputSchema: {
       agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
       operation: z
-        .enum(["list", "jobs", "pause", "resume", "cancelJob", "setDefault", "testPage"])
-        .describe("list = inventory printers; jobs = queue of one printer; pause/resume = hold/release it; cancelJob = cancel a job (or all with all=true); setDefault = make it default; testPage = print the Windows test page."),
-      printer: z.string().min(1).optional().describe("Printer name (required for every operation except list; testPage defaults to the system default printer)."),
+        .enum(["list", "jobs", "pause", "resume", "cancelJob", "setDefault", "testPage", "add", "remove"])
+        .describe("list = inventory printers; jobs = queue of one printer; pause/resume = hold/release it; cancelJob = cancel a job (or all with all=true); setDefault = make it default; testPage = print the Windows test page; add = install a printer (connection=UNC share, or printer+driver+port); remove = delete a printer."),
+      printer: z.string().min(1).optional().describe("Printer name (required for every operation except list/testPage; testPage defaults to the system default printer)."),
       jobId: z.number().int().positive().optional().describe("(cancelJob) Job id to cancel."),
       all: z.boolean().optional().describe("(cancelJob) Cancel every queued job on the printer instead of one jobId."),
+      connection: z.string().min(1).optional().describe("(add) UNC path of a shared printer queue, e.g. \\\\server\\share."),
+      driver: z.string().min(1).optional().describe("(add, local/network) Installed driver name."),
+      port: z.string().min(1).optional().describe("(add, local/network) Existing port name (e.g. USB001, IP_192.168.1.50)."),
+      location: z.string().optional().describe("(add) Free-form location text."),
+      shareName: z.string().optional().describe("(add) Share name when shared=true."),
+      shared: z.boolean().optional().describe("(add) Share the printer on the network."),
     },
     options: {
       op: (args) => `agent_printers_${args.operation}`,
       jobType: (args) => JOB_BY_OP[args.operation] as never,
       validate: (args) => {
+        if (args.operation === "add") {
+          if (args.connection) return null;
+          if (!args.printer) return "operation 'add': printer is required (or pass connection)";
+          if (!args.driver) return "operation 'add': driver is required (or pass connection)";
+          if (!args.port) return "operation 'add': port is required (or pass connection)";
+          return null;
+        }
         if (args.operation !== "list" && args.operation !== "testPage" && !args.printer)
           return `operation '${args.operation}': printer is required`;
         if (args.operation === "cancelJob" && args.jobId === undefined && args.all !== true)
           return "operation 'cancelJob': provide jobId or all=true";
         return null;
       },
-      buildParams: (args) =>
-        args.operation === "list"
-          ? {}
-          : {
-              ...(args.printer !== undefined ? { printer: args.printer } : {}),
-              ...(args.operation === "cancelJob" && args.jobId !== undefined ? { jobId: args.jobId } : {}),
-            },
+      buildParams: (args) => {
+        if (args.operation === "list") return {};
+        if (args.operation === "add") {
+          return args.connection
+            ? { connection: args.connection }
+            : {
+                printer: args.printer,
+                driver: args.driver,
+                port: args.port,
+                ...(args.location !== undefined ? { location: args.location } : {}),
+                ...(args.shareName !== undefined ? { shareName: args.shareName } : {}),
+                ...(args.shared !== undefined ? { shared: args.shared } : {}),
+              };
+        }
+        return {
+          ...(args.printer !== undefined ? { printer: args.printer } : {}),
+          ...(args.operation === "cancelJob" && args.jobId !== undefined ? { jobId: args.jobId } : {}),
+        };
+      },
       buildResult: (outcome, args) =>
         args.operation === "list" || args.operation === "jobs"
           ? (JSON.parse(outcome.stdout || "{}") as Record<string, unknown>)

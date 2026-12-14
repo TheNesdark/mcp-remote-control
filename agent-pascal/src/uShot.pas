@@ -538,10 +538,46 @@ begin
   end;
 end;
 
+function EnumDisplayMonitors(dc: HDC; clip: PRect; proc: Pointer;
+  data: LPARAM): BOOL; stdcall;
+  external 'user32.dll' name 'EnumDisplayMonitors';
+function GetMonitorInfoW(hMon: HMONITOR; info: Pointer): BOOL; stdcall;
+  external 'user32.dll' name 'GetMonitorInfoW';
+
+type
+  TMonitorInfoExW = record
+    cbSize: Cardinal;
+    rcMonitor: TRect;
+    rcWork: TRect;
+    dwFlags: Cardinal;
+    szDevice: array[0..31] of WideChar;
+  end;
+  TMonitorRects = array of TRect;
+
+function MonitorEnumProc(hMon: HMONITOR; dc: HDC; rect: PRect;
+  data: LPARAM): BOOL; stdcall;
+var
+  MI: TMonitorInfoExW;
+  List: ^TMonitorRects;
+begin
+  Result := True;
+  List := Pointer(data);
+  if List = nil then Exit;
+  FillChar(MI, SizeOf(MI), 0);
+  MI.cbSize := SizeOf(MI);
+  if GetMonitorInfoW(hMon, @MI) then
+  begin
+    SetLength(List^, Length(List^) + 1);
+    List^[High(List^)] := MI.rcMonitor;
+  end;
+end;
+
 procedure ScreenshotJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 var
   Format: String;
   Quality: Integer;
+  MonIdx: Integer;
+  Rects: TMonitorRects;
   Pix: TPixBuf;
   Bytes: RawByteString;
   B64: String;
@@ -555,8 +591,21 @@ begin
   Quality := Integer(JS_Int(Params, 'quality', 80));
   if Quality < 1 then Quality := 1;
   if Quality > 100 then Quality := 100;
+  MonIdx := Integer(JS_Int(Params, 'monitor', 0));
   try
-    Pix := CaptureVirtualScreen;
+    if MonIdx > 0 then
+    begin
+      SetLength(Rects, 0);
+      EnumDisplayMonitors(0, nil, @MonitorEnumProc, LPARAM(@Rects));
+      if (MonIdx < 1) or (MonIdx > Length(Rects)) then
+        raise Exception.Create('monitor ' + IntToStr(MonIdx) +
+          ' out of range (' + IntToStr(Length(Rects)) + ' monitors)');
+      Pix := CaptureRectPix(Rects[MonIdx - 1].Left, Rects[MonIdx - 1].Top,
+        Rects[MonIdx - 1].Right - Rects[MonIdx - 1].Left,
+        Rects[MonIdx - 1].Bottom - Rects[MonIdx - 1].Top);
+    end
+    else
+      Pix := CaptureVirtualScreen;
     if (Pix.W <= 0) or (Pix.H <= 0) then
       raise Exception.Create('the capture produced no data');
     Bytes := EncodePix(Pix, Format, Quality);
@@ -591,6 +640,11 @@ begin
   Meta.Elements['sha256'] := TJSONString.Create(Sha256HexOf(Bytes));
   Meta.Elements['width'] := TJSONInt64Number.Create(Pix.W);
   Meta.Elements['height'] := TJSONInt64Number.Create(Pix.H);
+  if MonIdx > 0 then
+  begin
+    Meta.Elements['monitor'] := TJSONInt64Number.Create(MonIdx);
+    Meta.Elements['monitors'] := TJSONInt64Number.Create(Length(Rects));
+  end;
   Outc := OutcomeOk(Meta);
 end;
 

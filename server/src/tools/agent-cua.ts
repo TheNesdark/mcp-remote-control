@@ -915,6 +915,7 @@ function registerAgentCuaRecord(
           .describe("Open-ended recording: 'start' begins (returns at once), 'stop' ends and returns the clip, 'status' reports progress. Omit for a fixed-length clip."),
         duration_sec: z.number().int().min(1).max(600).optional().describe("Fixed-length clip length in seconds (default 10). Ignored with operation."),
         fps: z.number().int().min(1).max(10).optional().describe("Frames per second (default 4)."),
+        window_id: windowIdSchema.describe("Record only this window's rect (from agent_cua_list_windows); omit for the whole primary monitor."),
         confirm: z.boolean().describe("Record the screen: pass true to acknowledge."),
         timeoutMs: z.number().int().positive().max(TIMEOUT_MAX).optional().describe("Sidecar/job timeout in ms."),
         async: z.boolean().optional().describe("Return a jobId immediately instead of waiting (auto for clips > 8s to survive the proxy's ~10s idle cut)."),
@@ -934,6 +935,7 @@ function registerAgentCuaRecord(
 
       const sidecarArgs: Record<string, number | boolean | string> = { confirm: true };
       if (args.fps) sidecarArgs.fps = args.fps;
+      if (args.window_id) sidecarArgs.window_id = args.window_id;
 
       // ---- open-ended mode: start / stop / status ---------------------------
       if (args.operation) {

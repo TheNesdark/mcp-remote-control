@@ -44,6 +44,13 @@ export const JOB_TYPES = [
   "printers.setDefault",
   "printers.testPage",
   "software.list",
+  "devices.problems",
+  "health.windows",
+  "printers.add",
+  "printers.remove",
+  "registry.get",
+  "registry.set",
+  "registry.delete",
 ] as const;
 export const JobType = z.enum(JOB_TYPES);
 export type JobType = z.infer<typeof JobType>;

@@ -60,6 +60,7 @@ export function registerAgentScreenshot(
         agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
         format: z.enum(SCREENSHOT_FORMATS).optional().describe("png (lossless, default) or jpeg (smaller)."),
         quality: z.number().int().min(1).max(100).optional().describe("JPEG quality 1-100 (default 80; ignored for png)."),
+        monitor: z.number().int().min(1).max(16).optional().describe("1-based monitor index; omit for the whole virtual screen. Out-of-range values fail cleanly."),
         timeoutMs: z.number().int().positive().optional().describe("Job timeout in milliseconds."),
       },
     },
@@ -76,7 +77,7 @@ export function registerAgentScreenshot(
         const outcome = await hub.request(
           args.agent,
           "screenshot",
-          { format, quality },
+          { format, quality, ...(args.monitor !== undefined ? { monitor: args.monitor } : {}) },
           args.timeoutMs ?? 60_000,
           undefined,
           { maxOutputBytes: MAX_SCREENSHOT_BASE64_BYTES },

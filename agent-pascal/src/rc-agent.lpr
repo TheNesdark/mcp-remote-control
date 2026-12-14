@@ -180,6 +180,13 @@ begin
   Jobs.Register('printers.setDefault', @PrintersSetDefaultJob);
   Jobs.Register('printers.testPage', @PrintersTestPageJob);
   Jobs.Register('software.list', @SoftwareListJob);
+  Jobs.Register('devices.problems', @DevicesProblemsJob);
+  Jobs.Register('health.windows', @HealthWindowsJob);
+  Jobs.Register('printers.add', @PrintersAddJob);
+  Jobs.Register('printers.remove', @PrintersRemoveJob);
+  Jobs.Register('registry.get', @RegistryGetJob);
+  Jobs.Register('registry.set', @RegistrySetJob);
+  Jobs.Register('registry.delete', @RegistryDeleteJob);
 
   ConnThread := TConnThread.Create(Conn);
 
