@@ -16,6 +16,21 @@ fi
 echo "const PASCAL_VERSION = '$VERSION';" > src/uVersion.inc
 echo "==> PASCAL_VERSION = $VERSION"
 
+# --- built-in fleet defaults (src/uBuiltIn.inc) ---
+# Server + hub token baked into the binary so a bare copy of the exe
+# (downloaded from /agent/pascal.exe, no installer, no args) connects
+# on its own. CLI/env still win at runtime (see uSettings.LoadSettings).
+# Overrides for staging/other hubs: MRC_PASCAL_BUILTIN_SERVER /
+# MRC_PASCAL_BUILTIN_TOKEN at build time. Keep the default token in sync
+# with TOKEN in scripts/INSTALAR-AGENTE-PASCAL.bat.
+BUILTIN_SERVER="${MRC_PASCAL_BUILTIN_SERVER:-ws://192.168.1.192:8787}"
+BUILTIN_TOKEN="${MRC_PASCAL_BUILTIN_TOKEN:-mrc_LajSuZKlZ57FDiI2ohKll0eisXagGTFndEv2GYu7-SY}"
+{
+  echo "BuiltInServer = '$BUILTIN_SERVER';"
+  echo "BuiltInToken = '$BUILTIN_TOKEN';"
+} > src/uBuiltIn.inc
+echo "==> built-in server/token embedded ($BUILTIN_SERVER)"
+
 PPC="${PPCROSS:-}"
 if [ -z "$PPC" ]; then
   if command -v fpc >/dev/null 2>&1; then
@@ -115,7 +130,11 @@ else
   echo "==> win32 units not installed (apt install fp-units-win-rtl provides i386-win32 on some distros); skipping win32"
 fi
 
-# restore the release version stamp for the committed tree
+# restore the release stamps for the committed tree
 VERSION="$(grep -oE 'VERSION = "[0-9]+\.[0-9]+\.[0-9]+"' ../shared/version.ts | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 echo "const PASCAL_VERSION = '$VERSION';" > src/uVersion.inc
+{
+  echo "BuiltInServer = '${MRC_PASCAL_BUILTIN_SERVER:-ws://192.168.1.192:8787}';"
+  echo "BuiltInToken = '${MRC_PASCAL_BUILTIN_TOKEN:-mrc_LajSuZKlZ57FDiI2ohKll0eisXagGTFndEv2GYu7-SY}';"
+} > src/uBuiltIn.inc
 echo "done: build/rc-agent-pascal.exe (version $VERSION)"
