@@ -884,7 +884,14 @@ begin
     L.Add('$rtp = $null; $av = $null; $sig = $null; $qs = $null; $fs = $null');
     L.Add('try { $mp = Get-MpComputerStatus; $rtp = [bool]$mp.RealTimeProtectionEnabled; $av = [bool]$mp.AntivirusEnabled; if ($mp.AntivirusSignatureLastUpdated) { $sig = "$($mp.AntivirusSignatureLastUpdated)" }; if ($mp.QuickScanEndTime) { $qs = "$($mp.QuickScanEndTime)" }; if ($mp.FullScanEndTime) { $fs = "$($mp.FullScanEndTime)" } } catch { try { $v = (Get-ItemProperty -Path ''HKLM:\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection'' -Name DisableRealtimeMonitoring -ErrorAction Stop).DisableRealtimeMonitoring; $rtp = ($v -eq 0) } catch {} }');
     L.Add('$titlesJson = ($wuTitles | ForEach-Object { ''"'' + (Esc $_) + ''"'' }) -join '',''');
-    L.Add('[Console]::WriteLine(''{"pendingUpdates":'' + $wuCount + ',"pendingTitles":['' + $titlesJson + ''],"rebootRequired":'' + (B $reboot) + ',"defender":{"realTimeProtection":'' + (B $rtp) + ',"antivirusEnabled":'' + (B $av) + ',"signatureUpdated":'' + (S $sig) + ',"quickScanEnd":'' + (S $qs) + ',"fullScanEnd":'' + (S $fs) + ''}}'')');
+    L.Add('[Console]::WriteLine(' + #39 + '{"pendingUpdates":' + #39 +
+      ' + $wuCount + ' + #39 + ',"pendingTitles":[' + #39 + ' + $titlesJson + ' + #39 +
+      '],"rebootRequired":' + #39 + ' + (B $reboot) + ' + #39 +
+      ',"defender":{"realTimeProtection":' + #39 + ' + (B $rtp) + ' + #39 +
+      ',"antivirusEnabled":' + #39 + ' + (B $av) + ' + #39 +
+      ',"signatureUpdated":' + #39 + ' + (S $sig) + ' + #39 +
+      ',"quickScanEnd":' + #39 + ' + (S $qs) + ' + #39 +
+      ',"fullScanEnd":' + #39 + ' + (S $fs) + ' + #39 + '}}' + #39 + ')');
     Result := L.Text;
   finally
     L.Free;
