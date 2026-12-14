@@ -164,6 +164,28 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
         return new Response("websocket upgrade failed", { status: 400 });
       }
       if (url.pathname === "/") {
+        // Browsers get a download page for the agent binary (the download
+        // also starts on its own); API/health clients keep getting JSON.
+        if ((req.headers.get("accept") ?? "").includes("text/html")) {
+          const online = hub.list().filter((a) => a.online).length;
+          const html = `<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mcp-remote-control — agente</title>
+<style>body{font-family:system-ui,sans-serif;margin:3rem auto;max-width:34rem;padding:0 1rem;color:#1a1a1a}
+a.btn{display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:.7rem 1.2rem;border-radius:.5rem;font-weight:600}
+code{background:#f0f0f0;padding:.1rem .3rem;border-radius:.25rem}</style></head>
+<body><h1>mcp-remote-control</h1>
+<p>Hub del agente — versión ${version} · agentes en línea: ${online}</p>
+<p><a class="btn" id="download" href="${AGENT_PASCAL_BINARY_PATH}">Descargar agente (rc-agent-pascal.exe)</a></p>
+<p>Ejecuta el archivo descargado: conecta solo a este hub (IP y token embebidos).
+El nombre del agente será el de este equipo; para otro nombre usa el instalador
+<code>INSTALAR-AGENTE-PASCAL.bat</code> de la carpeta compartida.</p>
+<script>window.addEventListener("load",function(){var a=document.getElementById("download");if(a)a.click();});</script>
+</body></html>`;
+          return new Response(html, {
+            headers: { "content-type": "text/html; charset=utf-8" },
+          });
+        }
         return Response.json({
           service: "mcp-remote-control",
           ok: true,
