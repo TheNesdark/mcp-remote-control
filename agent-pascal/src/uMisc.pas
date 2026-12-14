@@ -229,14 +229,25 @@ procedure ApplyCurrentSettingsToArgs(Args: TStringList);
   procedure SetArg(const Flag, Value: String);
   var
     I: Integer;
+    Tok: String;
   begin
     if Value = '' then Exit;
     for I := 0 to Args.Count - 1 do
-      if SameText(Args[I], Flag) then
+    begin
+      Tok := Args[I];
+      if SameText(Tok, Flag) then
       begin
         if I + 1 < Args.Count then Args[I + 1] := Value;
         Exit;
       end;
+      { --flag=value form (how relaunched argv comes back on Windows) }
+      if (Length(Tok) >= Length(Flag) + 1) and (Tok[Length(Flag) + 1] = '=') and
+        SameText(Copy(Tok, 1, Length(Flag)), Flag) then
+      begin
+        Args[I] := Flag + '=' + Value;
+        Exit;
+      end;
+    end;
   end;
 begin
   if Settings = nil then Exit;
