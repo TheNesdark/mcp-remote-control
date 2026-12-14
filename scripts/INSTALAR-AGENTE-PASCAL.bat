@@ -21,13 +21,19 @@ REM  instalador NO lo descarga (esa descarga sin timeout dejaba la
 REM  instalacion colgada). Sin ffmpeg el agente graba AVI MJPEG y
 REM  usa captura GDI para el stream.
 REM
-REM  Nombre del agente: %MRC_PASCAL_NAME% si esta definida, si no
-REM  el nombre de la maquina (%COMPUTERNAME%).
+REM  Nombre del agente: se pregunta al ejecutar (Enter = nombre de
+REM  la maquina, %COMPUTERNAME%). Si %MRC_PASCAL_NAME% esta definida
+REM  se usa esa y no se pregunta (instalacion desatendida).
 REM ---------------------------------------------------------------
 
 set "SERVER=ws://192.168.1.192:8787"
 set "TOKEN=mrc_LajSuZKlZ57FDiI2ohKll0eisXagGTFndEv2GYu7-SY"
-if defined MRC_PASCAL_NAME (set "NAME=!MRC_PASCAL_NAME!") else (set "NAME=%COMPUTERNAME%")
+if defined MRC_PASCAL_NAME (
+  set "NAME=!MRC_PASCAL_NAME!"
+) else (
+  set /p "NAME_INPUT=Nombre del agente [%COMPUTERNAME%]: "
+  if defined NAME_INPUT (set "NAME=!NAME_INPUT!") else (set "NAME=%COMPUTERNAME%")
+)
 
 set "DIR=%LOCALAPPDATA%\mrc-remote-control-pascal"
 set "EXE=%DIR%\rc-agent-pascal.exe"
