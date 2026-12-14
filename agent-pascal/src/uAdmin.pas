@@ -18,6 +18,8 @@ procedure PrintersCancelJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobO
 procedure PrintersSetDefaultJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure PrintersTestPageJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure SoftwareListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure DevicesProblemsJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure HealthWindowsJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 
 implementation
 
@@ -721,6 +723,225 @@ begin
   else
     Meta.Elements['returned'] := TJSONInt64Number.Create(Top);
   Outc := OutcomeOk(Meta);
+end;
+
+{ ---------------- devices with problems (SetupAPI/CM) ---------------- }
+
+function SetupDiGetClassDevsW(classGuid: Pointer; enumerator: PWideChar;
+  hwndParent: HWND; flags: DWORD): THandle; stdcall;
+  external 'setupapi.dll' name 'SetupDiGetClassDevsW';
+function SetupDiEnumDeviceInfo(devs: THandle; index: DWORD;
+  devInfo: Pointer): BOOL; stdcall;
+  external 'setupapi.dll' name 'SetupDiEnumDeviceInfo';
+function SetupDiDestroyDeviceInfoList(devs: THandle): BOOL; stdcall;
+  external 'setupapi.dll' name 'SetupDiDestroyDeviceInfoList';
+function SetupDiGetDeviceInstanceIdW(devs: THandle; devInfo: Pointer;
+  buf: PWideChar; size: DWORD; required: PDWORD): BOOL; stdcall;
+  external 'setupapi.dll' name 'SetupDiGetDeviceInstanceIdW';
+function SetupDiGetDeviceRegistryPropertyW(devs: THandle; devInfo: Pointer;
+  prop: DWORD; propType: PDWORD; buf: PByte; size: DWORD;
+  required: PDWORD): BOOL; stdcall;
+  external 'setupapi.dll' name 'SetupDiGetDeviceRegistryPropertyW';
+function SetupDiClassNameFromGuidW(guid: Pointer; buf: PWideChar;
+  size: DWORD; required: PDWORD): BOOL; stdcall;
+  external 'setupapi.dll' name 'SetupDiClassNameFromGuidW';
+function CmLocateDevNodeW(out devInst: DWORD; instanceId: PWideChar;
+  flags: DWORD): LongInt; stdcall;
+  external 'cfgmgr32.dll' name 'CM_Locate_DevNodeW';
+function CmGetDevNodeStatus(out status: DWORD; out problem: DWORD;
+  devInst: DWORD; flags: DWORD): LongInt; stdcall;
+  external 'cfgmgr32.dll' name 'CM_Get_DevNode_Status';
+
+type
+  TSPDevInfoData = record
+    cbSize: DWORD;
+    ClassGuid: array[0..15] of Byte;
+    DevInst: DWORD;
+    Reserved: PtrUInt;
+  end;
+
+function ProblemText(Code: DWORD): String;
+begin
+  case Code of
+    1: Result := 'not configured correctly (CM_PROB_NOT_CONFIGURED)';
+    10: Result := 'cannot start (CM_PROB_FAILED_START)';
+    12: Result := 'not enough free resources (CM_PROB_FAILED_RESOURCES)';
+    14: Result := 'needs restart to work properly (CM_PROB_NEED_RESTART)';
+    16: Result := 'cannot identify all resources (CM_PROB_FAILED_ADD)';
+    22: Result := 'device is disabled (CM_PROB_DISABLED)';
+    24: Result := 'device not present (CM_PROB_NOT_PRESENT)';
+    28: Result := 'drivers not installed (CM_PROB_DRIVER_NOT_INSTALLED)';
+    29: Result := 'service disabled (CM_PROB_DISABLED_SERVICE)';
+    31: Result := 'driver failed to load (CM_PROB_FAILED_LOAD_DRIVER)';
+    34: Result := 'device offline (CM_PROB_DEVICE_OFFLINE)';
+    35: Result := 'firmware problem (CM_PROB_FIRMWARE_PROBLEM)';
+    43: Result := 'device stopped (CM_PROB_FAILED_POST_START)';
+    44: Result := 'device stopped (CM_PROB_HALTED)';
+  else
+    Result := 'problem code ' + IntToStr(Integer(Code));
+  end;
+end;
+
+function DevRegistryString(Devs: THandle; Di: Pointer; Prop: DWORD): String;
+var
+  Buf: array[0..1023] of WideChar;
+  Req: DWORD;
+begin
+  Result := '';
+  FillChar(Buf, SizeOf(Buf), 0);
+  Req := 0;
+  if SetupDiGetDeviceRegistryPropertyW(Devs, Di, Prop, nil, PByte(@Buf[0]),
+    SizeOf(Buf), @Req) then
+    Result := W2A(PWideChar(@Buf[0]));
+end;
+
+procedure DevicesProblemsJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Devs: THandle;
+  DI: TSPDevInfoData;
+  Idx, Status, Problem, DevInst: DWORD;
+  InstBuf: array[0..511] of WideChar;
+  InstId: String;
+  ClsBuf: array[0..255] of WideChar;
+  ClsReq: DWORD;
+  Nm: String;
+  Arr: TJSONArray;
+  Entry: TJSONObject;
+  Root, Meta: TJSONObject;
+begin
+  Devs := SetupDiGetClassDevsW(nil, nil, 0, $00000002 or $00000004);
+  if Devs = INVALID_HANDLE_VALUE then
+  begin
+    Outc := OutcomeFail('devices: SetupDiGetClassDevs failed: ' +
+      SysErrorMessage(GetLastError));
+    Exit;
+  end;
+  Arr := TJSONArray.Create;
+  try
+    Idx := 0;
+    while True do
+    begin
+      FillChar(DI, SizeOf(DI), 0);
+      DI.cbSize := SizeOf(DI);
+      if not SetupDiEnumDeviceInfo(Devs, Idx, @DI) then Break;
+      Inc(Idx);
+      FillChar(InstBuf, SizeOf(InstBuf), 0);
+      if not SetupDiGetDeviceInstanceIdW(Devs, @DI, @InstBuf[0],
+        Length(InstBuf), nil) then Continue;
+      InstId := W2A(PWideChar(@InstBuf[0]));
+      DevInst := 0;
+      if CmLocateDevNodeW(DevInst, PWideChar(@InstBuf[0]), 0) <> 0 then Continue;
+      Status := 0;
+      Problem := 0;
+      if CmGetDevNodeStatus(Status, Problem, DevInst, 0) <> 0 then Continue;
+      if Problem = 0 then Continue;
+      Nm := DevRegistryString(Devs, @DI, $0000000C); // SPDRP_FRIENDLYNAME
+      if Nm = '' then Nm := DevRegistryString(Devs, @DI, $00000000); // SPDRP_DEVICEDESC
+      if Nm = '' then Nm := InstId;
+      Entry := TJSONObject.Create;
+      Entry.Elements['name'] := TJSONString.Create(Nm);
+      Entry.Elements['instanceId'] := TJSONString.Create(InstId);
+      FillChar(ClsBuf, SizeOf(ClsBuf), 0);
+      ClsReq := 0;
+      if SetupDiClassNameFromGuidW(@DI.ClassGuid, @ClsBuf[0],
+        Length(ClsBuf), @ClsReq) then
+        Entry.Elements['class'] := TJSONString.Create(W2A(PWideChar(@ClsBuf[0])))
+      else
+        Entry.Elements['class'] := TJSONNull.Create;
+      Entry.Elements['problemCode'] := TJSONInt64Number.Create(Problem);
+      Entry.Elements['problem'] := TJSONString.Create(ProblemText(Problem));
+      Entry.Elements['status'] := TJSONInt64Number.Create(Status);
+      Arr.Add(Entry);
+    end;
+  finally
+    SetupDiDestroyDeviceInfoList(Devs);
+  end;
+  Root := TJSONObject.Create;
+  Root.Elements['total'] := TJSONInt64Number.Create(Arr.Count);
+  Root.Elements['devices'] := Arr;
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['total'] := TJSONInt64Number.Create(Arr.Count);
+  Outc := OutcomeOk(Meta);
+end;
+
+{ ---------------- Windows Update / Defender health ---------------- }
+
+function HealthScript: String;
+var
+  L: TStringList;
+begin
+  L := TStringList.Create;
+  try
+    L.Add('$ErrorActionPreference=''SilentlyContinue''');
+    L.Add('function Esc($s) { if ($null -eq $s) { return "" } $t = [string]$s; $t = $t.Replace("\", "\\"); $t = $t.Replace(''"'', ''\"''); $t = $t.Replace("`r", " ").Replace("`n", " "); return $t }');
+    L.Add('function B($b) { if ($null -eq $b) { return ''null'' } if ($b) { return ''true'' } return ''false'' }');
+    L.Add('function S($v) { if ($null -eq $v) { return ''null'' } return ''"'' + (Esc $v) + ''"'' }');
+    L.Add('$wuCount = 0; $wuTitles = @()');
+    L.Add('try { $sess = New-Object -ComObject Microsoft.Update.Session; $searcher = $sess.CreateUpdateSearcher(); $res = $searcher.Search(''IsInstalled=0''); $wuCount = $res.Updates.Count; foreach ($u in $res.Updates) { if ($wuTitles.Count -lt 20) { $wuTitles += $u.Title } } } catch {}');
+    L.Add('$reboot = Test-Path ''HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired''');
+    L.Add('$rtp = $null; $av = $null; $sig = $null; $qs = $null; $fs = $null');
+    L.Add('try { $mp = Get-MpComputerStatus; $rtp = [bool]$mp.RealTimeProtectionEnabled; $av = [bool]$mp.AntivirusEnabled; if ($mp.AntivirusSignatureLastUpdated) { $sig = "$($mp.AntivirusSignatureLastUpdated)" }; if ($mp.QuickScanEndTime) { $qs = "$($mp.QuickScanEndTime)" }; if ($mp.FullScanEndTime) { $fs = "$($mp.FullScanEndTime)" } } catch { try { $v = (Get-ItemProperty -Path ''HKLM:\SOFTWARE\Microsoft\Windows Defender\Real-Time Protection'' -Name DisableRealtimeMonitoring -ErrorAction Stop).DisableRealtimeMonitoring; $rtp = ($v -eq 0) } catch {} }');
+    L.Add('$titlesJson = ($wuTitles | ForEach-Object { ''"'' + (Esc $_) + ''"'' }) -join '',''');
+    L.Add('[Console]::WriteLine(''{"pendingUpdates":'' + $wuCount + ',"pendingTitles":['' + $titlesJson + ''],"rebootRequired":'' + (B $reboot) + ',"defender":{"realTimeProtection":'' + (B $rtp) + ',"antivirusEnabled":'' + (B $av) + ',"signatureUpdated":'' + (S $sig) + ',"quickScanEnd":'' + (S $qs) + ',"fullScanEnd":'' + (S $fs) + ''}}'')');
+    Result := L.Text;
+  finally
+    L.Free;
+  end;
+end;
+
+procedure HealthWindowsJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Script: String;
+  WSCommand: WideString;
+  WideBytes: RawByteString;
+  Encoded: String;
+  CmdLine: WideString;
+  StdOutText, StdErrText: String;
+  ExitCode: Integer;
+  Started: Boolean;
+  Data: TJSONData;
+  Meta: TJSONObject;
+begin
+  Script := HealthScript;
+  WSCommand := AcpToWide(RawByteString(Script));
+  SetLength(WideBytes, Length(WSCommand) * 2);
+  if Length(WSCommand) > 0 then
+    Move(WSCommand[1], WideBytes[1], Length(WideBytes));
+  Encoded := B64Encode(WideBytes);
+  CmdLine := 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand ' +
+    WideString(Encoded);
+  Started := RunCapture(CmdLine, 170000, StdOutText, StdErrText, ExitCode);
+  if not Started then
+  begin
+    Outc := OutcomeFail('health: powershell probe did not start');
+    Exit;
+  end;
+  if ExitCode <> 0 then
+  begin
+    Outc := OutcomeFail('health: probe exited ' + IntToStr(ExitCode) +
+      ' (' + Copy(Trim(StdErrText), 1, 200) + ')');
+    Exit;
+  end;
+  try
+    Data := ParseJSONText(RawByteString(Trim(StdOutText)));
+  except
+    on E: Exception do
+    begin
+      Outc := OutcomeFail('health: could not parse probe output: ' +
+        E.Message + ' (' + Copy(Trim(StdOutText), 1, 120) + ')');
+      Exit;
+    end;
+  end;
+  Ctx.StdoutJson(Data);
+  Meta := TJSONObject.Create;
+  Meta.Elements['pendingUpdates'] := TJSONInt64Number.Create(
+    JS_Int(Data, 'pendingUpdates', 0));
+  Meta.Elements['rebootRequired'] := TJSONBoolean.Create(
+    JS_BoolTrue(Data, 'rebootRequired'));
+  Outc := OutcomeOk(Meta);
+  Data.Free;
 end;
 
 end.
