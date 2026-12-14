@@ -26,7 +26,15 @@ REM  la maquina, %COMPUTERNAME%). Si %MRC_PASCAL_NAME% esta definida
 REM  se usa esa y no se pregunta (instalacion desatendida).
 REM ---------------------------------------------------------------
 
-set "SERVER=ws://192.168.1.192:8787"
+REM Servidor: se pregunta la IP LAN del hub (Enter = 192.168.1.192,
+REM el actual). Con %MRC_PASCAL_SERVER_IP% definida no se pregunta.
+if defined MRC_PASCAL_SERVER_IP (
+  set "SERVER_IP=!MRC_PASCAL_SERVER_IP!"
+) else (
+  set /p "SERVER_IP_INPUT=IP del servidor [192.168.1.192]: "
+  if defined SERVER_IP_INPUT (set "SERVER_IP=!SERVER_IP_INPUT!") else (set "SERVER_IP=192.168.1.192")
+)
+set "SERVER=ws://!SERVER_IP!:8787"
 set "TOKEN=mrc_LajSuZKlZ57FDiI2ohKll0eisXagGTFndEv2GYu7-SY"
 if defined MRC_PASCAL_NAME (
   set "NAME=!MRC_PASCAL_NAME!"
