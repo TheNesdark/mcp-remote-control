@@ -760,8 +760,10 @@ function CmGetDevNodeStatus(out status: DWORD; out problem: DWORD;
 type
   TSPDevInfoData = record
     cbSize: DWORD;
+    Pad1: DWORD; // explicit: ClassGuid must sit at offset 8 (C layout, 40 bytes total)
     ClassGuid: array[0..15] of Byte;
     DevInst: DWORD;
+    Pad2: DWORD;
     Reserved: PtrUInt;
   end;
 
@@ -1072,7 +1074,7 @@ end;
 { ---------------- registry (guarded) ---------------- }
 
 function RegCreateKeyExW(hKey: HKEY; subKey: PWideChar; options: DWORD;
-  sam: DWORD; out result: HKEY): LongInt; stdcall;
+  sam: DWORD; out result: HKEY; disposition: PDWORD): LongInt; stdcall;
   external 'advapi32.dll' name 'RegCreateKeyExW';
 function RegSetValueExW(hKey: HKEY; valueName: PWideChar; reserved: DWORD;
   typ: DWORD; data: Pointer; size: DWORD): LongInt; stdcall;
@@ -1091,6 +1093,7 @@ var
   Up: String;
   WPath: WideString;
   Err: LongInt;
+  Disp: DWORD;
 begin
   Result := False;
   RootStr := UpperCase(JS_Str(Params, 'root', 'HKCU'));
@@ -1107,7 +1110,7 @@ begin
   WPath := WideString(Path);
   KeyHandle := 0;
   if Writable then
-    Err := RegCreateKeyExW(Root, PWideChar(WPath), 0, KEY_WRITE_ADM, KeyHandle)
+    Err := RegCreateKeyExW(Root, PWideChar(WPath), 0, KEY_WRITE_ADM, KeyHandle, @Disp)
   else
     Err := RegOpenKeyExW(Root, PWideChar(WPath), 0, KEY_READ_ADM, KeyHandle);
   Result := Err = 0;
