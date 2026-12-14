@@ -812,6 +812,7 @@ var
   ClsBuf: array[0..255] of WideChar;
   ClsReq: DWORD;
   Nm: String;
+  Step: String;
   Arr: TJSONArray;
   Entry: TJSONObject;
   Root, Meta: TJSONObject;
@@ -828,37 +829,56 @@ begin
     Idx := 0;
     while True do
     begin
+      Step := 'enum';
       FillChar(DI, SizeOf(DI), 0);
       DI.cbSize := SizeOf(DI);
       if not SetupDiEnumDeviceInfo(Devs, Idx, @DI) then Break;
       Inc(Idx);
-      FillChar(InstBuf, SizeOf(InstBuf), 0);
-      if not SetupDiGetDeviceInstanceIdW(Devs, @DI, @InstBuf[0],
-        Length(InstBuf), nil) then Continue;
-      InstId := W2A(PWideChar(@InstBuf[0]));
-      DevInst := 0;
-      if CmLocateDevNodeW(DevInst, PWideChar(@InstBuf[0]), 0) <> 0 then Continue;
-      Status := 0;
-      Problem := 0;
-      if CmGetDevNodeStatus(Status, Problem, DevInst, 0) <> 0 then Continue;
-      if Problem = 0 then Continue;
-      Nm := DevRegistryString(Devs, @DI, $0000000C); // SPDRP_FRIENDLYNAME
-      if Nm = '' then Nm := DevRegistryString(Devs, @DI, $00000000); // SPDRP_DEVICEDESC
-      if Nm = '' then Nm := InstId;
-      Entry := TJSONObject.Create;
-      Entry.Elements['name'] := TJSONString.Create(Nm);
-      Entry.Elements['instanceId'] := TJSONString.Create(InstId);
-      FillChar(ClsBuf, SizeOf(ClsBuf), 0);
-      ClsReq := 0;
-      if SetupDiClassNameFromGuidW(@DI.ClassGuid, @ClsBuf[0],
-        Length(ClsBuf), @ClsReq) then
-        Entry.Elements['class'] := TJSONString.Create(W2A(PWideChar(@ClsBuf[0])))
-      else
-        Entry.Elements['class'] := TJSONNull.Create;
-      Entry.Elements['problemCode'] := TJSONInt64Number.Create(Problem);
-      Entry.Elements['problem'] := TJSONString.Create(ProblemText(Problem));
-      Entry.Elements['status'] := TJSONInt64Number.Create(Status);
-      Arr.Add(Entry);
+      Entry := nil;
+      try
+        Step := 'instanceId';
+        FillChar(InstBuf, SizeOf(InstBuf), 0);
+        if not SetupDiGetDeviceInstanceIdW(Devs, @DI, @InstBuf[0],
+          Length(InstBuf), nil) then Continue;
+        InstId := W2A(PWideChar(@InstBuf[0]));
+        Step := 'locate';
+        DevInst := 0;
+        if CmLocateDevNodeW(DevInst, PWideChar(@InstBuf[0]), 0) <> 0 then Continue;
+        Step := 'status';
+        Status := 0;
+        Problem := 0;
+        if CmGetDevNodeStatus(Status, Problem, DevInst, 0) <> 0 then Continue;
+        if Problem = 0 then Continue;
+        Step := 'name';
+        Nm := DevRegistryString(Devs, @DI, $0000000C); // SPDRP_FRIENDLYNAME
+        if Nm = '' then Nm := DevRegistryString(Devs, @DI, $00000000); // SPDRP_DEVICEDESC
+        if Nm = '' then Nm := InstId;
+        Step := 'class';
+        Entry := TJSONObject.Create;
+        Entry.Elements['name'] := TJSONString.Create(Nm);
+        Entry.Elements['instanceId'] := TJSONString.Create(InstId);
+        FillChar(ClsBuf, SizeOf(ClsBuf), 0);
+        ClsReq := 0;
+        if SetupDiClassNameFromGuidW(@DI.ClassGuid, @ClsBuf[0],
+          Length(ClsBuf), @ClsReq) then
+          Entry.Elements['class'] := TJSONString.Create(W2A(PWideChar(@ClsBuf[0])))
+        else
+          Entry.Elements['class'] := TJSONNull.Create;
+        Step := 'fields';
+        Entry.Elements['problemCode'] := TJSONInt64Number.Create(Problem);
+        Entry.Elements['problem'] := TJSONString.Create(ProblemText(Problem));
+        Entry.Elements['status'] := TJSONInt64Number.Create(Status);
+        Arr.Add(Entry);
+        Entry := nil;
+      except
+        on E: Exception do
+        begin
+          LogWarn('devices.problems entry failed',
+            '{"index":' + IntToStr(Integer(Idx)) + ',"step":"' + Step +
+            '","error":"' + JsonEscape(E.Message) + '"}');
+          if Entry <> nil then Entry.Free;
+        end;
+      end;
     end;
   finally
     SetupDiDestroyDeviceInfoList(Devs);
@@ -1073,8 +1093,9 @@ end;
 
 { ---------------- registry (guarded) ---------------- }
 
-function RegCreateKeyExW(hKey: HKEY; subKey: PWideChar; options: DWORD;
-  sam: DWORD; out result: HKEY; disposition: PDWORD): LongInt; stdcall;
+function RegCreateKeyExW(hKey: HKEY; subKey: PWideChar; reserved: DWORD;
+  className: PWideChar; options: DWORD; sam: DWORD; sa: Pointer;
+  out result: HKEY; disposition: PDWORD): LongInt; stdcall;
   external 'advapi32.dll' name 'RegCreateKeyExW';
 function RegSetValueExW(hKey: HKEY; valueName: PWideChar; reserved: DWORD;
   typ: DWORD; data: Pointer; size: DWORD): LongInt; stdcall;
@@ -1110,7 +1131,8 @@ begin
   WPath := WideString(Path);
   KeyHandle := 0;
   if Writable then
-    Err := RegCreateKeyExW(Root, PWideChar(WPath), 0, KEY_WRITE_ADM, KeyHandle, @Disp)
+    Err := RegCreateKeyExW(Root, PWideChar(WPath), 0, nil, 0, KEY_WRITE_ADM,
+      nil, KeyHandle, @Disp)
   else
     Err := RegOpenKeyExW(Root, PWideChar(WPath), 0, KEY_READ_ADM, KeyHandle);
   Result := Err = 0;
