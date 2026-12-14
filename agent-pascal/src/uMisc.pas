@@ -181,27 +181,46 @@ begin
       Lines.Add('ping -n 2 127.0.0.1 >nul');
       Lines.Add('goto waitpid');
       Lines.Add(':unlocked');
+      { Kill loop: the watchdog can respawn the main process between the
+        waitpid exit and the move, relocking the exe. Keep killing until
+        no process with this image remains (bounded). }
+      Lines.Add('set KILLRETRIES=0');
+      Lines.Add(':killloop');
       Lines.Add('taskkill /f /im ' + ImageName + ' >nul 2>&1');
       Lines.Add('ping -n 2 127.0.0.1 >nul');
+      Lines.Add('tasklist /fi "imagename eq ' + ImageName + '" 2>nul | find /i "' +
+        ImageName + '" >nul');
+      Lines.Add('if errorlevel 1 goto killed');
+      Lines.Add('set /a KILLRETRIES+=1');
+      Lines.Add('if %KILLRETRIES% LSS 30 goto killloop');
+      Lines.Add(':killed');
       Lines.Add('set SWAPRETRIES=0');
       Lines.Add(':swapretry');
       Lines.Add('move /y "' + Target + '" "' + OldPath + '" >nul 2>&1');
       Lines.Add('if not errorlevel 1 goto swapped');
       Lines.Add('set /a SWAPRETRIES+=1');
-      Lines.Add('if %SWAPRETRIES% GEQ 15 goto busy');
+      Lines.Add('if %SWAPRETRIES% GEQ 30 goto busy');
       Lines.Add('ping -n 2 127.0.0.1 >nul');
       Lines.Add('goto swapretry');
       Lines.Add(':swapped');
+      Lines.Add('set INSTRETRIES=0');
+      Lines.Add(':instretry');
       Lines.Add('move /y "' + UpdatePath + '" "' + Target + '" >nul 2>&1');
-      Lines.Add('if not exist "' + Target + '" (');
-      Lines.Add('    move /y "' + OldPath + '" "' + Target + '" >nul 2>&1');
-      Lines.Add('    goto end');
-      Lines.Add(')');
+      Lines.Add('if exist "' + Target + '" goto relaunch');
+      Lines.Add('set /a INSTRETRIES+=1');
+      Lines.Add('if %INSTRETRIES% LSS 30 goto instretry');
+      Lines.Add('move /y "' + OldPath + '" "' + Target + '" >nul 2>&1');
       Lines.Add('goto relaunch');
       Lines.Add(':busy');
       Lines.Add('move /y "' + UpdatePath + '" "' + Target + '.new" >nul 2>&1');
-      Lines.Add('goto end');
+      Lines.Add('if not exist "' + Target + '" move /y "' + OldPath +
+        '" "' + Target + '" >nul 2>&1');
       Lines.Add(':relaunch');
+      { Never double-start: if an instance is already running (busy path
+        where the old binary survived), leave it alone. }
+      Lines.Add('tasklist /fi "imagename eq ' + ImageName + '" 2>nul | find /i "' +
+        ImageName + '" >nul');
+      Lines.Add('if not errorlevel 1 goto end');
     end;
     if QuotedArgs <> '' then
       Lines.Add('start "" "' + Target + '" ' + QuotedArgs)
