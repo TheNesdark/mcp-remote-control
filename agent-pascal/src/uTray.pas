@@ -354,7 +354,6 @@ var
   NameS, ServerS, TokenS: String;
   Cfg: TJSONObject;
   Meta: TJSONObject;
-  Args: TStringList;
 begin
   NameS := Trim(GetDlgText(GDlg.EdName));
   ServerS := Trim(GetDlgText(GDlg.EdServer));
@@ -387,10 +386,15 @@ begin
   finally
     Cfg.Free;
   end;
+  { Reflect in memory right away (same fix as the settings job): without
+    this the relaunch below re-reads the old name from argv/config. }
+  Settings.Name := NameS;
+  Settings.ServerUrl := ServerS;
+  if TokenS <> '' then Settings.Token := TokenS;
   LogInfo('settings changed from the tray',
     '{"name":"' + JsonEscape(NameS) + '"}');
   if ExePath <> '' then
-    AutostartSetCommand(ExePath, NameS, ServerS, TokenS);
+    AutostartSetCommand(ExePath, NameS, ServerS, Settings.Token);
   GDlg.Saved := True;
   GDlg.Done := True;
   DestroyWindow(GDlg.Wnd);
@@ -400,16 +404,14 @@ begin
       'Ajustes guardados. El agente se reiniciar' + Char(225) + ' para aplicarlos.')),
       PWideChar(WideString('rc-agent')), MB_OK or MB_ICONINFORMATION);
   end;
-  // restart is triggered by the caller when Saved (tray) — first run just reloads
+  // restart is triggered by the caller when Saved (tray) — first run just reloads.
+  // nil ArgsList: DoRestart reuses the current argv patched with the live
+  // Settings (an empty list would relaunch bare and resurrect the old
+  // name from the default Roaming config).
   if not GDlg.FirstRun then
   begin
-    Args := TStringList.Create;
-    try
-      DoRestart('', Args, Meta);
-      if Meta <> nil then Meta.Free;
-    finally
-      Args.Free;
-    end;
+    DoRestart('', nil, Meta);
+    if Meta <> nil then Meta.Free;
   end;
 end;
 
