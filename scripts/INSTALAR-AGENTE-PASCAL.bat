@@ -16,8 +16,9 @@ REM    1. rc-agent-pascal.exe junto a este .bat
 REM    2. \\192.168.1.191\Hermes\rc-agent-pascal.exe (share de despliegue)
 REM
 REM  ffmpeg.exe es opcional pero recomendado (record x264, camara y
-REM  stream gdigrab): junto al .bat, o se descarga el zip portable
-REM  oficial de gyan.dev. Sin ffmpeg el agente graba AVI MJPEG y
+REM  stream gdigrab): copialo junto a este .bat si lo quieres; el
+REM  instalador NO lo descarga (esa descarga sin timeout dejaba la
+REM  instalacion colgada). Sin ffmpeg el agente graba AVI MJPEG y
 REM  usa captura GDI para el stream.
 REM
 REM  Nombre del agente: %MRC_PASCAL_NAME% si esta definida, si no
@@ -83,13 +84,9 @@ if exist "%~dp0ffmpeg.exe" (
   copy /y "%~dp0ffmpeg.exe" "%DIR%\ffmpeg.exe" >nul
   echo        ffmpeg: copiado desde junto al instalador
 ) else if not exist "%DIR%\ffmpeg.exe" (
-  echo        ffmpeg: intentando descarga portable ^(opcional^)...
-  powershell -NoProfile -Command "try { $z='%TEMP%\ffmpeg-essentials.zip'; (New-Object System.Net.WebClient).DownloadFile('https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip', $z); Expand-Archive -Path $z -DestinationPath '%TEMP%\ffmpeg-extract' -Force; $e = Get-ChildItem '%TEMP%\ffmpeg-extract' -Recurse -Filter ffmpeg.exe | Select-Object -First 1; if ($e) { Copy-Item $e.FullName '%DIR%\ffmpeg.exe' -Force } } catch { }"
-  if exist "%DIR%\ffmpeg.exe" (
-    echo        ffmpeg: descargado y copiado
-  ) else (
-    echo        AVISO: sin ffmpeg el record sera AVI y el stream por GDI.
-  )
+  echo        AVISO: sin ffmpeg el record sera AVI y el stream por GDI.
+  echo               ^(no se descarga nada; pon ffmpeg.exe junto a este
+  echo                .bat y reinstala si lo quieres^).
 )
 
 REM --- 4) autoinicio + arranque ---
