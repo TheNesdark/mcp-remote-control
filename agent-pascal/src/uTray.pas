@@ -198,7 +198,8 @@ begin
   end
   else
     State := 'desconectado';
-  Tip := WideString('rc-agent (pascal) · ' + Settings.Name + ' · ' + State);
+  Tip := WideString('rc-agent (pascal) ' + Char(183) + ' ' + Settings.Name +
+    ' ' + Char(183) + ' ' + State);
   FillChar(NID, SizeOf(NID), 0);
   NID.cbSize := SizeOf(NID);
   NID.hWnd := FWnd;
@@ -265,7 +266,7 @@ begin
   if (Settings.LogFile <> '') and FileExists(Settings.LogFile) then
     CreateDetached('notepad.exe ' + QuoteArg(Settings.LogFile))
   else
-    MessageBoxW(0, PWideChar(WideString('Todavía no hay archivo de log.')),
+    MessageBoxW(0, PWideChar(WideString('Todav' + Char(237) + 'a no hay archivo de log.')),
       PWideChar(WideString('rc-agent')), MB_OK or MB_ICONINFORMATION);
 end;
 
@@ -360,7 +361,7 @@ begin
   TokenS := GetDlgText(GDlg.EdToken);
   if NameS = '' then
   begin
-    MessageBoxW(GDlg.Wnd, PWideChar(WideString('El nombre no puede estar vacío.')),
+    MessageBoxW(GDlg.Wnd, PWideChar(WideString('El nombre no puede estar vac' + Char(237) + 'o.')),
       PWideChar(WideString('rc-agent')), MB_OK or MB_ICONWARNING);
     Exit;
   end;
@@ -396,7 +397,7 @@ begin
   if not GDlg.FirstRun then
   begin
     MessageBoxW(0, PWideChar(WideString(
-      'Ajustes guardados. El agente se reiniciará para aplicarlos.')),
+      'Ajustes guardados. El agente se reiniciar' + Char(225) + ' para aplicarlos.')),
       PWideChar(WideString('rc-agent')), MB_OK or MB_ICONINFORMATION);
   end;
   // restart is triggered by the caller when Saved (tray) — first run just reloads
@@ -473,7 +474,8 @@ begin
   ScreenH := GetSystemMetrics(SM_CYSCREEN);
   Wnd := CreateWindowExW(WS_EX_DLGMODALFRAME, PWideChar(ClsName),
     PWideChar(WideString(IfThenStrDLg(FirstRun,
-      'rc-agent · Primer arranque', 'rc-agent · Ajustes'))),
+      'rc-agent ' + Char(183) + ' Primer arranque',
+      'rc-agent ' + Char(183) + ' Ajustes'))),
     WS_POPUP or WS_CAPTION or WS_SYSMENU,
     (ScreenW - DlgW) div 2, (ScreenH - DlgH) div 2, DlgW, DlgH,
     0, 0, HInstance, nil);
@@ -491,7 +493,7 @@ begin
   CreateStaticLabel(Wnd, 'Token', 16, 134, 120);
   S.EdToken := CreateEditBox(Wnd, '', 16, 158, 428, True);
   CreateStaticLabel(Wnd,
-    'Token: dejalo vacio para conservar el actual. Los cambios se aplican al reiniciar.',
+    'Token: vacio = conservar el actual.',
     16, 192, 428);
   CreateBtn(Wnd, 'Guardar y reiniciar', 216, 222, 150, 1001);
   CreateBtn(Wnd, 'Cancelar', 372, 222, 72, 1002);
