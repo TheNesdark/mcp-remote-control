@@ -221,6 +221,32 @@ begin
   SL.Free;
 end;
 
+{ Patch argv values in place from the live Settings, so a relaunch after
+  a settings write uses the new name/server/token instead of the values
+  the process was originally launched with. Replace-only: flags that
+  were not on the original command line stay absent (config/env apply). }
+procedure ApplyCurrentSettingsToArgs(Args: TStringList);
+  procedure SetArg(const Flag, Value: String);
+  var
+    I: Integer;
+  begin
+    if Value = '' then Exit;
+    for I := 0 to Args.Count - 1 do
+      if SameText(Args[I], Flag) then
+      begin
+        if I + 1 < Args.Count then Args[I + 1] := Value;
+        Exit;
+      end;
+  end;
+begin
+  if Settings = nil then Exit;
+  SetArg('--name', Settings.Name);
+  SetArg('--server', Settings.ServerUrl);
+  SetArg('--token', Settings.Token);
+  SetArg('--config', Settings.ConfigPath);
+  SetArg('--log-file', Settings.LogFile);
+end;
+
 function DoRestart(const UpdatePath: String; ArgsList: TStringList;
   out Meta: TJSONObject): Boolean;
 var
@@ -237,6 +263,7 @@ begin
   begin
     OwnArgs := TStringList.Create;
     for I := 1 to ParamCount do OwnArgs.Add(ParamStr(I));
+    ApplyCurrentSettingsToArgs(OwnArgs);
   end
   else
     OwnArgs := ArgsList;
@@ -435,6 +462,18 @@ begin
     SettingsSaveConfig(Cfg);
   finally
     Cfg.Free;
+  end;
+
+  { Reflect the write in memory right away: without this the running
+    process keeps hello-ing (and relaunching) with the old name/server/
+    token until a logon relaunch picks the config/shortcut up. }
+  Settings.Name := NameS;
+  Settings.ServerUrl := ServerS;
+  if HasToken then Settings.Token := TokenS;
+  if JHas(Params, 'tags') then
+  begin
+    Settings.Tags.Clear;
+    for I := 0 to Tags.Count - 1 do Settings.Tags.Add(Tags[I]);
   end;
 
   Exe := ExePath;
