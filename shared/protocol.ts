@@ -274,7 +274,7 @@ export const HelloMsg = z.object({
   caps: z.array(z.string()).default([]),
   paused: z.boolean().default(false),
   /** Adapter MAC addresses (Pascal agents), so the hub can Wake-on-LAN the machine while it is offline. */
-  macs: z.array(z.string().max(32)).max(16).default([]),
+  macs: z.array(z.string().max(32)).max(64).default([]),
 });
 
 export const HeartbeatMsg = z.object({

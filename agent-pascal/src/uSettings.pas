@@ -412,6 +412,10 @@ end;
 function SettingsNeedsFirstRun(const Args: TCliArgs): Boolean;
 var Path: String;
 begin
+  { A relaunch handed off by an OTA swap must never land on the first-run
+    form: nobody may be there to answer it, and the agent would sit
+    invisible forever. The swap script appends --from-swap (uMisc). }
+  if Args.Has('from-swap') then Exit(False);
   if (Args.Get('name') <> '') or (Args.Get('server') <> '') or
      (Args.Get('token') <> '') then Exit(False);
   if EnvGet('MRC_NAME') <> '' then Exit(False);

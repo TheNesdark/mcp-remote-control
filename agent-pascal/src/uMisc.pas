@@ -297,6 +297,7 @@ begin
   end
   else
     OwnArgs := ArgsList;
+  if UpdatePath <> '' then OwnArgs.Add('--from-swap');
   Script := IncludeTrailingPathDelimiter(LocalDir) +
     'mrc-restart-' + IntToStr(NowUtcMs) + '.bat';
   try

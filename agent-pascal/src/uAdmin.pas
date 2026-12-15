@@ -2356,7 +2356,15 @@ end;
 function AdapterMacList: TStringList;
 begin
   Result := TStringList.Create;
-  CollectAdapters(nil, Result);
+  { The hello frame must go out no matter what: enumeration problems on a
+    given machine (odd registry data) must never take the connection down
+    with them. Any failure here just yields an empty/short list. }
+  try
+    CollectAdapters(nil, Result);
+  except
+    Result.Clear;
+  end;
+  while Result.Count > 16 do Result.Delete(Result.Count - 1);
 end;
 
 procedure NetInfoJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
