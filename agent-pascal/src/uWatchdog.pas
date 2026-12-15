@@ -260,10 +260,11 @@ function WatchdogRun: Integer;
 var
   MutexH: THandle;
   Res: DWORD;
-  QuickRestarts, Pid: Integer;
+  QuickRestarts, Pid, I: Integer;
   Args: String;
   Cmd: WideString;
   Exe: String;
+  SlowLogged, StopNow: Boolean;
 begin
   Result := 0;
   MutexH := CreateMutex(nil, False, PChar(MutexName));
@@ -280,6 +281,7 @@ begin
   Exe := ExePath;
   LogInfo('watchdog: watching', '{"pid":' + IntToStr(GetCurrentProcessId) + '}');
   QuickRestarts := 0;
+  SlowLogged := False;
   while True do
   begin
     Sleep(2000);
@@ -292,6 +294,7 @@ begin
     if PidAlive(Pid) then
     begin
       QuickRestarts := 0;
+      SlowLogged := False;
       Continue;
     end;
     Sleep(GraceMs);
@@ -300,18 +303,39 @@ begin
     if PidAlive(Pid) then
     begin
       QuickRestarts := 0;
+      SlowLogged := False;
       Continue;
     end;
     Inc(QuickRestarts);
     if QuickRestarts >= MaxQuickRestarts then
     begin
-      LogError('watchdog: the agent keeps dying right after starting, not starting it again',
-        '{"attempts":' + IntToStr(QuickRestarts) +
-        ',"hint":"look at the last lines of the agent log"}');
-      Break;
-    end;
-    LogWarn('watchdog: the agent is not running, starting it again',
-      '{"attempt":' + IntToStr(QuickRestarts) + '}');
+      { Never give up entirely: after the quick retries, keep trying once
+        a minute forever (still honoring the stop file). A machine that
+        crash-loops at 3 a.m. recovers on its own when the cause clears
+        (network back, hub back) instead of staying agent-less until the
+        next logon. }
+      if not SlowLogged then
+      begin
+        LogWarn('watchdog: agent keeps dying right after starting; switching to slow retry (1/min)',
+          '{"attempts":' + IntToStr(QuickRestarts) +
+          ',"hint":"look at the last lines of the agent log"}');
+        SlowLogged := True;
+      end;
+      StopNow := False;
+      for I := 1 to 60 do
+      begin
+        Sleep(1000);
+        if ConsumeStop then
+        begin
+          StopNow := True;
+          Break;
+        end;
+      end;
+      if StopNow then Break;
+    end
+    else
+      LogWarn('watchdog: the agent is not running, starting it again',
+        '{"attempt":' + IntToStr(QuickRestarts) + '}');
     Args := ReadArgsFile;
     Cmd := QuoteArg(Exe);
     if Args <> '' then Cmd := Cmd + ' ' + WideString(Args);

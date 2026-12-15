@@ -25,6 +25,19 @@ procedure PrintersRemoveJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobO
 procedure RegistryGetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure RegistrySetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure RegistryDeleteJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure ServicesListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure ServicesStartJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure ServicesStopJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure TasksListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure EventLogJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure DiskHealthJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure UpdatesPendingJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure ClipboardGetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure ClipboardSetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure NetInfoJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+{ MAC addresses (colon format) of the machine's adapters, for the hello
+  frame so the hub can Wake-on-LAN a machine that is currently offline. }
+function AdapterMacList: TStringList;
 
 implementation
 
@@ -1337,6 +1350,1029 @@ begin
   finally
     RegCloseKey(HK);
   end;
+end;
+
+{ ---------------- native jobs: services / tasks / eventlog / disk /
+  updates / clipboard / network (no PowerShell dependency) ---------------- }
+
+function SvcFail(const Step: String): String;
+begin
+  Result := 'services: ' + Step + ' failed: ' + SysErrorMessage(GetLastError);
+end;
+
+function SvcStateName(S: Cardinal): String;
+begin
+  case S of
+    1: Result := 'stopped';
+    2: Result := 'start-pending';
+    3: Result := 'stop-pending';
+    4: Result := 'running';
+    5: Result := 'continue-pending';
+    6: Result := 'pause-pending';
+    7: Result := 'paused';
+  else
+    Result := 'unknown-' + IntToStr(Integer(S));
+  end;
+end;
+
+function SvcStartTypeName(S: Cardinal): String;
+begin
+  case S of
+    0: Result := 'boot';
+    1: Result := 'system';
+    2: Result := 'auto';
+    3: Result := 'manual';
+    4: Result := 'disabled';
+  else
+    Result := 'unknown-' + IntToStr(Integer(S));
+  end;
+end;
+
+type
+  TSvcHandle = THandle;
+  TServiceStatusProcessRec = record
+    dwServiceType: DWORD;
+    dwCurrentState: DWORD;
+    dwControlsAccepted: DWORD;
+    dwWin32ExitCode: DWORD;
+    dwServiceSpecificExitCode: DWORD;
+    dwCheckPoint: DWORD;
+    dwWaitHint: DWORD;
+    dwProcessId: DWORD;
+    dwServiceFlags: DWORD;
+  end;
+  TEnumSvcStatusProcessW = record
+    lpServiceName: PWideChar;
+    lpDisplayName: PWideChar;
+    ServiceStatusProcess: TServiceStatusProcessRec;
+  end;
+  TEnumSvcArray = array[0..100000] of TEnumSvcStatusProcessW;
+  PEnumSvcArray = ^TEnumSvcArray;
+  TQueryServiceConfigWRec = record
+    dwServiceType: DWORD;
+    dwStartType: DWORD;
+    dwErrorControl: DWORD;
+    lpBinaryPathName: PWideChar;
+    lpLoadOrderGroup: PWideChar;
+    dwTagId: DWORD;
+    lpDependencies: PWideChar;
+    lpServiceStartName: PWideChar;
+    lpDisplayName: PWideChar;
+  end;
+  PQueryServiceConfigWRec = ^TQueryServiceConfigWRec;
+  TServiceStatusRec = record
+    dwServiceType: DWORD;
+    dwCurrentState: DWORD;
+    dwControlsAccepted: DWORD;
+    dwWin32ExitCode: DWORD;
+    dwServiceSpecificExitCode: DWORD;
+    dwCheckPoint: DWORD;
+    dwWaitHint: DWORD;
+  end;
+
+const
+  SC_MANAGER_CONNECT_ADM = $0001;
+  SC_MANAGER_ENUMERATE_SERVICES_ADM = $0004;
+  SERVICE_QUERY_CONFIG_ADM = $0001;
+  SERVICE_QUERY_STATUS_ADM = $0004;
+  SERVICE_START_ADM = $0010;
+  SERVICE_STOP_ADM = $0020;
+  SERVICE_CONTROL_STOP_ADM = 1;
+  SERVICE_WIN32_ADM = $00000030; // SERVICE_WIN32_SHARE_PROCESS|OWN_PROCESS is $30
+  SERVICE_ACTIVE_ADM = $00000001;
+  SERVICE_INACTIVE_ADM = $00000002;
+  ERROR_MORE_DATA_ADM = 234;
+  ERROR_SERVICE_ALREADY_RUNNING_ADM = 1056;
+  ERROR_SERVICE_NOT_ACTIVE_ADM = 1062;
+
+function SvcOpenManager(machine: PWideChar; db: PWideChar; access: DWORD): TSvcHandle;
+  stdcall; external 'advapi32.dll' name 'OpenSCManagerW';
+function SvcEnumServices(h: TSvcHandle; svcType: DWORD; svcState: DWORD;
+  buf: Pointer; size: DWORD; out needed: DWORD; out count: DWORD;
+  out resume: DWORD): BOOL;
+  stdcall; external 'advapi32.dll' name 'EnumServicesStatusExW';
+function SvcOpenService(h: TSvcHandle; name: PWideChar; access: DWORD): TSvcHandle;
+  stdcall; external 'advapi32.dll' name 'OpenServiceW';
+function SvcStartService(h: TSvcHandle; argc: DWORD; argv: Pointer): BOOL;
+  stdcall; external 'advapi32.dll' name 'StartServiceW';
+function SvcControlService(h: TSvcHandle; ctrl: DWORD; out status: TServiceStatusRec): BOOL;
+  stdcall; external 'advapi32.dll' name 'ControlService';
+function SvcQueryStatus(h: TSvcHandle; out status: TServiceStatusRec): BOOL;
+  stdcall; external 'advapi32.dll' name 'QueryServiceStatus';
+function SvcQueryConfig(h: TSvcHandle; buf: Pointer; size: DWORD; out needed: DWORD): BOOL;
+  stdcall; external 'advapi32.dll' name 'QueryServiceConfigW';
+function SvcCloseService(h: TSvcHandle): BOOL;
+  stdcall; external 'advapi32.dll' name 'CloseServiceHandle';
+
+function SvcStartTypeOf(const SvcName: String): String;
+var
+  Mgr, Svc: TSvcHandle;
+  Buf: Pointer;
+  Size, Needed: DWORD;
+  Cfg: ^TQueryServiceConfigWRec;
+  Tries: Integer;
+begin
+  Result := '';
+  Mgr := SvcOpenManager(nil, nil, SC_MANAGER_CONNECT_ADM);
+  if Mgr = 0 then Exit;
+  try
+    Svc := SvcOpenService(Mgr, PWideChar(WideString(SvcName)), SERVICE_QUERY_CONFIG_ADM);
+    if Svc = 0 then Exit;
+    try
+      Size := 16384;
+      Buf := nil;
+      for Tries := 1 to 4 do
+      begin
+        ReallocMem(Buf, Size);
+        Needed := 0;
+        if SvcQueryConfig(Svc, Buf, Size, Needed) then
+        begin
+          Cfg := PQueryServiceConfigWRec(Buf);
+          Result := SvcStartTypeName(Cfg^.dwStartType);
+          Break;
+        end;
+        if Needed > Size then Size := Needed else Break;
+      end;
+      ReallocMem(Buf, 0);
+    finally
+      SvcCloseService(Svc);
+    end;
+  finally
+    SvcCloseService(Mgr);
+  end;
+end;
+
+procedure ServicesListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Filter, StateName: String;
+  Limit: Integer;
+  Mgr: TSvcHandle;
+  States: array[0..1] of DWORD;
+  StateCount, SI: Integer;
+  Buf: Pointer;
+  Size, Needed, Count, Resume, Total: DWORD;
+  Items: ^TEnumSvcArray;
+  I: Integer;
+  NameS, DisplayS: String;
+  Obj: TJSONObject;
+  Root, Meta: TJSONObject;
+  Arr: TJSONArray;
+  StateCode: DWORD;
+begin
+  Filter := LowerCase(JS_Str(Params, 'filter', ''));
+  StateName := LowerCase(JS_Str(Params, 'state', ''));
+  Limit := Integer(JS_Int(Params, 'limit', 500));
+  if Limit <= 0 then Limit := 500;
+  StateCount := 0;
+  if StateName = '' then
+  begin
+    States[0] := SERVICE_ACTIVE_ADM;
+    States[1] := SERVICE_INACTIVE_ADM;
+    StateCount := 2;
+  end
+  else
+  begin
+    StateCode := 0;
+    if StateName = 'running' then StateCode := 4
+    else if StateName = 'stopped' then StateCode := 1
+    else if StateName = 'paused' then StateCode := 7
+    else if (StateName = 'active') then StateCode := SERVICE_ACTIVE_ADM
+    else if (StateName = 'inactive') then StateCode := SERVICE_INACTIVE_ADM;
+    if StateCode = 0 then
+    begin
+      Outc := OutcomeFail('services.list: state must be running|stopped|paused|active|inactive');
+      Exit;
+    end;
+    if (StateCode = SERVICE_ACTIVE_ADM) or (StateCode = SERVICE_INACTIVE_ADM) then
+    begin
+      States[0] := StateCode;
+      StateCount := 1;
+    end
+    else
+    begin
+      { exact service state: enumerate active and match dwCurrentState }
+      States[0] := SERVICE_ACTIVE_ADM;
+      States[1] := SERVICE_INACTIVE_ADM;
+      StateCount := 2;
+    end;
+  end;
+
+  Mgr := SvcOpenManager(nil, nil, SC_MANAGER_ENUMERATE_SERVICES_ADM or SC_MANAGER_CONNECT_ADM);
+  if Mgr = 0 then
+  begin
+    Outc := OutcomeFail(SvcFail('OpenSCManager'));
+    Exit;
+  end;
+  Arr := TJSONArray.Create;
+  Total := 0;
+  try
+    for SI := 0 to StateCount - 1 do
+    begin
+      Buf := nil;
+      Size := 0;
+      Needed := 0;
+      Count := 0;
+      Resume := 0;
+      SvcEnumServices(Mgr, SERVICE_WIN32_ADM, States[SI], nil, 0, Needed, Count, Resume);
+      if Needed = 0 then Continue;
+      Size := Needed;
+      GetMem(Buf, Size);
+      try
+        Resume := 0;
+        if not SvcEnumServices(Mgr, SERVICE_WIN32_ADM, States[SI], Buf, Size,
+          Needed, Count, Resume) then
+        begin
+          Outc := OutcomeFail(SvcFail('EnumServicesStatusEx'));
+          Exit;
+        end;
+        Items := PEnumSvcArray(Buf);
+        for I := 0 to Integer(Count) - 1 do
+        begin
+          NameS := W2A(Items^[I].lpServiceName);
+          DisplayS := W2A(Items^[I].lpDisplayName);
+          if (StateName <> '') and (StateCode > 2) and
+            (Items^[I].ServiceStatusProcess.dwCurrentState <> StateCode) then
+            Continue;
+          Inc(Total);
+          if (Filter <> '') and (Pos(Filter, LowerCase(NameS)) = 0) and
+            (Pos(Filter, LowerCase(DisplayS)) = 0) then
+            Continue;
+          if Arr.Count >= Limit then Continue;
+          Obj := TJSONObject.Create;
+          Obj.Elements['name'] := TJSONString.Create(NameS);
+          Obj.Elements['display'] := TJSONString.Create(DisplayS);
+          Obj.Elements['state'] := TJSONString.Create(
+            SvcStateName(Items^[I].ServiceStatusProcess.dwCurrentState));
+          Obj.Elements['type'] := TJSONInt64Number.Create(
+            Int64(Items^[I].ServiceStatusProcess.dwServiceType));
+          Obj.Elements['pid'] := TJSONInt64Number.Create(
+            Int64(Items^[I].ServiceStatusProcess.dwProcessId));
+          Obj.Elements['startType'] := TJSONString.Create(SvcStartTypeOf(NameS));
+          Arr.Add(Obj);
+        end;
+      finally
+        FreeMem(Buf);
+      end;
+    end;
+  finally
+    SvcCloseService(Mgr);
+  end;
+  Root := TJSONObject.Create;
+  Root.Elements['services'] := Arr;
+  Root.Elements['total'] := TJSONInt64Number.Create(Int64(Total));
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['count'] := TJSONInt64Number.Create(Int64(Arr.Count));
+  Meta.Elements['total'] := TJSONInt64Number.Create(Int64(Total));
+  Outc := OutcomeOk(Meta);
+end;
+
+procedure ServicesActionJob(const Kind: String; Params: TJSONData; Ctx: TJobContext;
+  var Outc: TJobOutcome);
+var
+  SvcName: String;
+  Mgr, Svc: TSvcHandle;
+  Status: TServiceStatusRec;
+  Err: Cardinal;
+  Meta: TJSONObject;
+begin
+  SvcName := JS_Str(Params, 'name', '');
+  if SvcName = '' then
+  begin
+    Outc := OutcomeFail('services.' + Kind + ': name: Required');
+    Exit;
+  end;
+  Mgr := SvcOpenManager(nil, nil, SC_MANAGER_CONNECT_ADM);
+  if Mgr = 0 then
+  begin
+    Outc := OutcomeFail(SvcFail('OpenSCManager'));
+    Exit;
+  end;
+  try
+    if Kind = 'start' then
+      Svc := SvcOpenService(Mgr, PWideChar(WideString(SvcName)), SERVICE_START_ADM or SERVICE_QUERY_STATUS_ADM)
+    else
+      Svc := SvcOpenService(Mgr, PWideChar(WideString(SvcName)), SERVICE_STOP_ADM or SERVICE_QUERY_STATUS_ADM);
+    if Svc = 0 then
+    begin
+      Outc := OutcomeFail(SvcFail('OpenService(' + SvcName + ')'));
+      Exit;
+    end;
+    try
+      if Kind = 'start' then
+      begin
+        if not SvcStartService(Svc, 0, nil) then
+        begin
+          Err := GetLastError;
+          if Err <> ERROR_SERVICE_ALREADY_RUNNING_ADM then
+          begin
+            Outc := OutcomeFail('services: StartService(' + SvcName + ') failed: ' +
+              SysErrorMessage(Err));
+            Exit;
+          end;
+        end;
+      end
+      else
+      begin
+        if not SvcControlService(Svc, SERVICE_CONTROL_STOP_ADM, Status) then
+        begin
+          Err := GetLastError;
+          if Err <> ERROR_SERVICE_NOT_ACTIVE_ADM then
+          begin
+            Outc := OutcomeFail('services: ControlService(stop ' + SvcName + ') failed: ' +
+              SysErrorMessage(Err));
+            Exit;
+          end;
+        end;
+      end;
+      Meta := TJSONObject.Create;
+      Meta.Elements['name'] := TJSONString.Create(SvcName);
+      Meta.Elements['action'] := TJSONString.Create(Kind);
+      if SvcQueryStatus(Svc, Status) then
+        Meta.Elements['state'] := TJSONString.Create(SvcStateName(Status.dwCurrentState))
+      else
+        Meta.Elements['state'] := TJSONNull.Create;
+      Outc := OutcomeOk(Meta);
+    finally
+      SvcCloseService(Svc);
+    end;
+  finally
+    SvcCloseService(Mgr);
+  end;
+end;
+
+procedure ServicesStartJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+begin
+  ServicesActionJob('start', Params, Ctx, Outc);
+end;
+
+procedure ServicesStopJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+begin
+  ServicesActionJob('stop', Params, Ctx, Outc);
+end;
+
+{ ---------------- scheduled tasks (schtasks CSV, positional columns) ---------------- }
+
+function SplitCsvLine(const S: String): TStringList;
+var
+  I: Integer;
+  Cur: String;
+  InQ: Boolean;
+  C: Char;
+begin
+  Result := TStringList.Create;
+  Cur := '';
+  InQ := False;
+  I := 1;
+  while I <= Length(S) do
+  begin
+    C := S[I];
+    if InQ then
+    begin
+      if C = '"' then
+      begin
+        if (I < Length(S)) and (S[I + 1] = '"') then
+        begin
+          Cur := Cur + '"';
+          Inc(I);
+        end
+        else
+          InQ := False;
+      end
+      else
+        Cur := Cur + C;
+    end
+    else if C = '"' then
+      InQ := True
+    else if C = ',' then
+    begin
+      Result.Add(Cur);
+      Cur := '';
+    end
+    else
+      Cur := Cur + C;
+    Inc(I);
+  end;
+  Result.Add(Cur);
+end;
+
+procedure TasksListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Filter: String;
+  Limit: Integer;
+  StdOutText, StdErrText: String;
+  ExitCode: Integer;
+  Started: Boolean;
+  Lines, Fields: TStringList;
+  I: Integer;
+  Root, Meta, Obj: TJSONObject;
+  Arr: TJSONArray;
+  Total: Integer;
+  function Field(Idx: Integer): String;
+  begin
+    if (Idx >= 0) and (Idx < Fields.Count) then Result := Fields[Idx] else Result := '';
+  end;
+begin
+  Filter := LowerCase(JS_Str(Params, 'filter', ''));
+  Limit := Integer(JS_Int(Params, 'limit', 1000));
+  if Limit <= 0 then Limit := 1000;
+  Started := RunCapture('schtasks.exe /query /fo CSV /v', 90000, StdOutText, StdErrText, ExitCode);
+  if not Started then
+  begin
+    Outc := OutcomeFail('tasks.list: schtasks did not start');
+    Exit;
+  end;
+  if ExitCode <> 0 then
+  begin
+    Outc := OutcomeFail('tasks.list: schtasks exited ' + IntToStr(ExitCode) +
+      ' (' + Copy(Trim(StdErrText), 1, 200) + ')');
+    Exit;
+  end;
+  Lines := TStringList.Create;
+  Arr := TJSONArray.Create;
+  Total := 0;
+  try
+    Lines.Text := StdOutText;
+    for I := 1 to Lines.Count - 1 do
+    begin
+      if Trim(Lines[I]) = '' then Continue;
+      Fields := SplitCsvLine(Lines[I]);
+      try
+        Inc(Total);
+        if (Filter <> '') and (Pos(Filter, LowerCase(Field(0))) = 0) then Continue;
+        if Arr.Count >= Limit then Continue;
+        { Positional columns are locale-independent (only headers localize):
+          0=name 1=next run 2=status 3=last run 4=last result. }
+        Obj := TJSONObject.Create;
+        Obj.Elements['name'] := TJSONString.Create(Field(0));
+        Obj.Elements['nextRun'] := TJSONString.Create(Field(1));
+        Obj.Elements['status'] := TJSONString.Create(Field(2));
+        Obj.Elements['lastRun'] := TJSONString.Create(Field(3));
+        Obj.Elements['lastResult'] := TJSONString.Create(Field(4));
+        Arr.Add(Obj);
+      finally
+        Fields.Free;
+      end;
+    end;
+  finally
+    Lines.Free;
+  end;
+  Root := TJSONObject.Create;
+  Root.Elements['tasks'] := Arr;
+  Root.Elements['total'] := TJSONInt64Number.Create(Int64(Total));
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['count'] := TJSONInt64Number.Create(Int64(Arr.Count));
+  Meta.Elements['total'] := TJSONInt64Number.Create(Int64(Total));
+  Outc := OutcomeOk(Meta);
+end;
+
+{ ---------------- event log ---------------- }
+
+const
+  EVENTLOG_SEQUENTIAL_READ_ADM = $0001;
+  EVENTLOG_BACKWARDS_READ_ADM = $0004;
+  EV_HEADER_SIZE = 56; // EVENTLOGRECORD fixed part, strings follow
+
+function EvOpenLog(serverName: PWideChar; logName: PWideChar; access: DWORD): THandle;
+  stdcall; external 'advapi32.dll' name 'OpenEventLogW';
+function EvReadLog(h: THandle; flags: DWORD; rec: DWORD; buf: Pointer; size: DWORD;
+  out readBytes: DWORD; out minToRead: DWORD): BOOL;
+  stdcall; external 'advapi32.dll' name 'ReadEventLogW';
+function EvCloseLog(h: THandle): BOOL;
+  stdcall; external 'advapi32.dll' name 'CloseEventLog';
+
+function EvTypeName(T: Word): String;
+begin
+  case T of
+    1: Result := 'error';
+    2: Result := 'warning';
+    4: Result := 'information';
+    8: Result := 'audit-success';
+    16: Result := 'audit-failure';
+  else
+    Result := 'type-' + IntToStr(Integer(T));
+  end;
+end;
+
+function EvTimeStr(UnixSec: Cardinal): String;
+begin
+  Result := FormatDateTime('yyyy-mm-dd"T"hh:nn:ss"Z"', 25569 + (UnixSec / 86400));
+end;
+
+procedure EventLogJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  LogName, Level: String;
+  Want: Integer;
+  WLog: WideString;
+  H: THandle;
+  Buf: PByte;
+  BufSize: DWORD;
+  BytesRead, MinToRead: DWORD;
+  Err: Cardinal;
+  Off: Cardinal;
+  RecLen, StrOff: DWORD;
+  EvType, NumStr: Word;
+  TypeFilter: Integer;
+  Scanned, I: Integer;
+  Src: WideString;
+  StrList: TStringList;
+  Cur: PByte;
+  WS: WideString;
+  Root, Meta, Obj: TJSONObject;
+  Arr: TJSONArray;
+  Msg: String;
+  J: Integer;
+  function RDWord(At: Cardinal): Cardinal;
+  begin
+    Result := PCardinal(Buf + Off + At)^;
+  end;
+begin
+  LogName := JS_Str(Params, 'log', 'System');
+  if LogName = '' then LogName := 'System';
+  Level := LowerCase(JS_Str(Params, 'level', ''));
+  TypeFilter := 0;
+  if Level = 'error' then TypeFilter := 1
+  else if Level = 'warning' then TypeFilter := 2
+  else if Level = 'information' then TypeFilter := 4
+  else if (Level <> '') and (Level <> 'all') then
+  begin
+    Outc := OutcomeFail('eventlog.query: level must be error|warning|information|all');
+    Exit;
+  end;
+  Want := Integer(JS_Int(Params, 'count', 20));
+  if Want < 1 then Want := 1;
+  if Want > 200 then Want := 200;
+
+  WLog := WideString(LogName);
+  H := EvOpenLog(nil, PWideChar(WLog), GENERIC_READ);
+  if H = 0 then
+  begin
+    // Some builds want READ_CONTROL instead; retry with that mask.
+    H := EvOpenLog(nil, PWideChar(WLog), $00020000);
+  end;
+  if H = 0 then
+  begin
+    Outc := OutcomeFail('eventlog: OpenEventLog(' + LogName + ') failed: ' +
+      SysErrorMessage(GetLastError));
+    Exit;
+  end;
+
+  Arr := TJSONArray.Create;
+  Scanned := 0;
+  BufSize := 65536;
+  GetMem(Buf, BufSize);
+  try
+    while Arr.Count < Want do
+    begin
+      BytesRead := 0;
+      MinToRead := 0;
+      if not EvReadLog(H, EVENTLOG_SEQUENTIAL_READ_ADM or EVENTLOG_BACKWARDS_READ_ADM,
+        0, Buf, BufSize, BytesRead, MinToRead) then
+      begin
+        Err := GetLastError;
+        if (Arr.Count = 0) and (Err <> 259) then // ERROR_NO_MORE_ITEMS = 259: empty log is fine above
+          Outc := OutcomeFail('eventlog: ReadEventLog failed: ' + SysErrorMessage(Err));
+        Break;
+      end;
+      if BytesRead = 0 then Break;
+      Off := 0;
+      while (Off + EV_HEADER_SIZE <= BytesRead) and (Arr.Count < Want) and (Scanned < 2000) do
+      begin
+        RecLen := RDWord(0);
+        if (RecLen = 0) or (Off + RecLen > BytesRead) then Break;
+        Inc(Scanned);
+        EvType := PWord(Buf + Off + 24)^;
+        NumStr := PWord(Buf + Off + 26)^;
+        if (TypeFilter = 0) or (Integer(EvType) = TypeFilter) then
+        begin
+          Src := WideString(PWideChar(Buf + Off + EV_HEADER_SIZE));
+          StrOff := RDWord(44);
+          StrList := TStringList.Create;
+          try
+            Cur := Buf + Off + StrOff;
+            for J := 1 to Integer(NumStr) do
+            begin
+              if Cardinal(Cur - (Buf + Off)) + 2 > RecLen then Break;
+              WS := WideString(PWideChar(Cur));
+              StrList.Add(WideToAcp(WS));
+              Inc(Cur, (Length(WS) + 1) * 2);
+            end;
+            Msg := '';
+            for J := 0 to StrList.Count - 1 do
+            begin
+              if Msg <> '' then Msg := Msg + ' ';
+              Msg := Msg + StrList[J];
+            end;
+            Obj := TJSONObject.Create;
+            Obj.Elements['time'] := TJSONString.Create(EvTimeStr(RDWord(12)));
+            Obj.Elements['record'] := TJSONInt64Number.Create(Int64(RDWord(8)));
+            Obj.Elements['eventId'] := TJSONInt64Number.Create(Int64(RDWord(20) and $FFFF));
+            Obj.Elements['type'] := TJSONString.Create(EvTypeName(EvType));
+            Obj.Elements['source'] := TJSONString.Create(WideToAcp(Src));
+            Obj.Elements['message'] := TJSONString.Create(Msg);
+            Arr.Add(Obj);
+          finally
+            StrList.Free;
+          end;
+        end;
+        Inc(Off, RecLen);
+      end;
+      if (BytesRead = 0) or (Off = 0) then Break;
+    end;
+  finally
+    FreeMem(Buf);
+    EvCloseLog(H);
+  end;
+  if (not Outc.Ok) and (Outc.ErrorText <> '') and (Arr.Count = 0) then
+  begin
+    Arr.Free;
+    Exit; // failure already set above
+  end;
+  Root := TJSONObject.Create;
+  Root.Elements['log'] := TJSONString.Create(LogName);
+  Root.Elements['events'] := Arr;
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['count'] := TJSONInt64Number.Create(Int64(Arr.Count));
+  Meta.Elements['scanned'] := TJSONInt64Number.Create(Int64(Scanned));
+  Outc := OutcomeOk(Meta);
+end;
+
+{ ---------------- disks ---------------- }
+
+function DriveTypeName(T: Cardinal): String;
+begin
+  case T of
+    0: Result := 'unknown';
+    1: Result := 'no-root';
+    2: Result := 'removable';
+    3: Result := 'fixed';
+    4: Result := 'network';
+    5: Result := 'cdrom';
+    6: Result := 'ramdisk';
+  else
+    Result := 'type-' + IntToStr(Integer(T));
+  end;
+end;
+
+procedure DiskHealthJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Buf: array[0..4095] of WideChar;
+  Sz: DWORD;
+  P: PWideChar;
+  RootName: String;
+  LabelBuf: array[0..255] of WideChar;
+  Serial: DWORD;
+  MaxComp, Flags: DWORD;
+  FreeAvail, TotalB, TotalFree: Int64;
+  Arr: TJSONArray;
+  Obj, Root, Meta: TJSONObject;
+begin
+  Arr := TJSONArray.Create;
+  Sz := GetLogicalDriveStringsW(4096, @Buf[0]);
+  P := @Buf[0];
+  while (Sz > 0) and (P^ <> #0) do
+  begin
+    RootName := WideToAcp(WideString(P));
+    Obj := TJSONObject.Create;
+    Obj.Elements['drive'] := TJSONString.Create(RootName);
+    Obj.Elements['type'] := TJSONString.Create(DriveTypeName(
+      GetDriveTypeW(PWideChar(WideString(RootName)))));
+    FillChar(LabelBuf, SizeOf(LabelBuf), 0);
+    Serial := 0;
+    if GetVolumeInformationW(PWideChar(WideString(RootName)), @LabelBuf[0],
+      Length(LabelBuf), @Serial, @MaxComp, @Flags, nil, 0) then
+    begin
+      Obj.Elements['label'] := TJSONString.Create(WideToAcp(WideString(LabelBuf)));
+      Obj.Elements['serial'] := TJSONString.Create(Format('%.8x', [Serial]));
+    end
+    else
+    begin
+      Obj.Elements['label'] := TJSONString.Create('');
+      Obj.Elements['serial'] := TJSONNull.Create;
+    end;
+    FreeAvail := 0;
+    TotalB := 0;
+    TotalFree := 0;
+    if GetDiskFreeSpaceExW(PWideChar(WideString(RootName)), @FreeAvail, @TotalB, @TotalFree) then
+    begin
+      Obj.Elements['totalBytes'] := TJSONInt64Number.Create(TotalB);
+      Obj.Elements['freeBytes'] := TJSONInt64Number.Create(TotalFree);
+      Obj.Elements['freeForCallerBytes'] := TJSONInt64Number.Create(FreeAvail);
+      if TotalB > 0 then
+        Obj.Elements['freePercent'] := TJSONFloatNumber.Create(
+          (TotalFree * 100) / TotalB);
+    end
+    else
+    begin
+      Obj.Elements['totalBytes'] := TJSONNull.Create;
+      Obj.Elements['freeBytes'] := TJSONNull.Create;
+    end;
+    Arr.Add(Obj);
+    Inc(P, Length(WideString(P)) + 1);
+  end;
+  Root := TJSONObject.Create;
+  Root.Elements['drives'] := Arr;
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['count'] := TJSONInt64Number.Create(Int64(Arr.Count));
+  Outc := OutcomeOk(Meta);
+end;
+
+{ ---------------- pending updates / reboot (registry flags, no PS) ---------------- }
+
+function RegKeyExistsAdm(Root: HKEY; const Path: String): Boolean;
+var
+  HK: HKEY;
+begin
+  Result := False;
+  if RegOpenKeyExW(Root, PWideChar(WideString(Path)), 0, KEY_READ_ADM, HK) = 0 then
+  begin
+    RegCloseKey(HK);
+    Result := True;
+  end;
+end;
+
+procedure UpdatesPendingJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  CbsPend, WuPend, RenPend: Boolean;
+  HK: HKEY;
+  Typ, Size: DWORD;
+  Root, Meta: TJSONObject;
+begin
+  CbsPend := RegKeyExistsAdm(HKEY_LOCAL_MACHINE,
+    'SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending');
+  WuPend := RegKeyExistsAdm(HKEY_LOCAL_MACHINE,
+    'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired');
+  RenPend := False;
+  if RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+    PWideChar(WideString('SYSTEM\CurrentControlSet\Control\Session Manager')),
+    0, KEY_READ_ADM, HK) = 0 then
+  try
+    Size := 0;
+    if RegQueryValueExW(HK,
+      PWideChar(WideString('PendingFileRenameOperations')), nil, Typ, nil, Size) = 0 then
+      RenPend := Size > 0;
+  finally
+    RegCloseKey(HK);
+  end;
+  Root := TJSONObject.Create;
+  Root.Elements['rebootRequired'] := TJSONBoolean.Create(CbsPend or WuPend);
+  Root.Elements['cbsRebootPending'] := TJSONBoolean.Create(CbsPend);
+  Root.Elements['wuRebootRequired'] := TJSONBoolean.Create(WuPend);
+  Root.Elements['pendingFileRenames'] := TJSONBoolean.Create(RenPend);
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['rebootRequired'] := TJSONBoolean.Create(CbsPend or WuPend);
+  Outc := OutcomeOk(Meta);
+end;
+
+{ ---------------- clipboard (user session) ---------------- }
+
+const
+  CF_TEXT_ADM = 1;
+  CF_UNICODETEXT_ADM = 13;
+
+function IsClipboardFormatAdm(format: Cardinal): BOOL;
+  stdcall; external 'user32.dll' name 'IsClipboardFormat';
+
+procedure ClipboardGetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Root, Meta: TJSONObject;
+  H: THandle;
+  P: Pointer;
+  WS: WideString;
+  AnsiBuf: array[0..65535] of AnsiChar;
+  S: String;
+  I: Integer;
+begin
+  Root := TJSONObject.Create;
+  if not OpenClipboard(0) then
+  begin
+    Root.Elements['available'] := TJSONBoolean.Create(False);
+    Root.Elements['text'] := TJSONString.Create('');
+    Root.Elements['format'] := TJSONString.Create('none');
+    Ctx.StdoutJson(Root);
+    Root.Free;
+    Outc := OutcomeFail('clipboard: cannot open clipboard (no interactive desktop session?)');
+    Exit;
+  end;
+  try
+    if IsClipboardFormatAdm(CF_UNICODETEXT_ADM) then
+    begin
+      H := GetClipboardData(CF_UNICODETEXT_ADM);
+      if H <> 0 then
+      begin
+        P := GlobalLock(H);
+        if P <> nil then
+        try
+          WS := WideString(PWideChar(P));
+          Root.Elements['available'] := TJSONBoolean.Create(True);
+          Root.Elements['format'] := TJSONString.Create('unicode');
+          Root.Elements['text'] := TJSONString.Create(WideToAcp(WS));
+          Ctx.StdoutJson(Root);
+          Root.Free;
+          Meta := TJSONObject.Create;
+          Meta.Elements['chars'] := TJSONInt64Number.Create(Int64(Length(WS)));
+          Outc := OutcomeOk(Meta);
+          Exit;
+        finally
+          GlobalUnlock(H);
+        end;
+      end;
+    end;
+    if IsClipboardFormatAdm(CF_TEXT_ADM) then
+    begin
+      H := GetClipboardData(CF_TEXT_ADM);
+      if H <> 0 then
+      begin
+        P := GlobalLock(H);
+        if P <> nil then
+        try
+          S := '';
+          for I := 0 to 65535 do
+          begin
+            if PAnsiChar(P)[I] = #0 then Break;
+            S := S + PAnsiChar(P)[I];
+          end;
+          Root.Elements['available'] := TJSONBoolean.Create(True);
+          Root.Elements['format'] := TJSONString.Create('ansi');
+          Root.Elements['text'] := TJSONString.Create(S);
+          Ctx.StdoutJson(Root);
+          Root.Free;
+          Meta := TJSONObject.Create;
+          Meta.Elements['chars'] := TJSONInt64Number.Create(Int64(Length(S)));
+          Outc := OutcomeOk(Meta);
+          Exit;
+        finally
+          GlobalUnlock(H);
+        end;
+      end;
+    end;
+    Root.Elements['available'] := TJSONBoolean.Create(False);
+    Root.Elements['format'] := TJSONString.Create('none');
+    Root.Elements['text'] := TJSONString.Create('');
+    Ctx.StdoutJson(Root);
+    Root.Free;
+    Meta := TJSONObject.Create;
+    Meta.Elements['chars'] := TJSONInt64Number.Create(0);
+    Outc := OutcomeOk(Meta);
+  finally
+    CloseClipboard;
+  end;
+end;
+
+procedure ClipboardSetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  FoundP: Boolean;
+  Text: String;
+  WS: WideString;
+  Mem: HGLOBAL;
+  P: Pointer;
+  Meta: TJSONObject;
+begin
+  Text := JS_StrOrNil(Params, 'text', FoundP);
+  if not FoundP then
+  begin
+    Outc := OutcomeFail('clipboard.set: text: Required');
+    Exit;
+  end;
+  WS := AcpToWide(RawByteString(Text));
+  if not OpenClipboard(0) then
+  begin
+    Outc := OutcomeFail('clipboard: cannot open clipboard (no interactive desktop session?)');
+    Exit;
+  end;
+  try
+    EmptyClipboard;
+    Mem := GlobalAlloc(GMEM_MOVEABLE, (Cardinal(Length(WS)) + 1) * 2);
+    if Mem = 0 then
+    begin
+      Outc := OutcomeFail('clipboard: GlobalAlloc failed: ' + SysErrorMessage(GetLastError));
+      Exit;
+    end;
+    P := GlobalLock(Mem);
+    if P = nil then
+    begin
+      GlobalFree(Mem);
+      Outc := OutcomeFail('clipboard: GlobalLock failed: ' + SysErrorMessage(GetLastError));
+      Exit;
+    end;
+    if Length(WS) > 0 then Move(WS[1], P^, Length(WS) * 2);
+    PWideChar(P)[Length(WS)] := #0;
+    GlobalUnlock(Mem);
+    if SetClipboardData(CF_UNICODETEXT_ADM, Mem) = 0 then
+    begin
+      GlobalFree(Mem);
+      Outc := OutcomeFail('clipboard: SetClipboardData failed: ' +
+        SysErrorMessage(GetLastError));
+      Exit;
+    end;
+    Meta := TJSONObject.Create;
+    Meta.Elements['chars'] := TJSONInt64Number.Create(Int64(Length(WS)));
+    Outc := OutcomeOk(Meta);
+  finally
+    CloseClipboard;
+  end;
+end;
+
+{ ---------------- network adapters (registry NetworkCards; no struct io) ---------------- }
+
+function FormatMacHex(const Hex: String): String;
+var
+  Clean: String;
+  I: Integer;
+  C: Char;
+begin
+  Result := '';
+  Clean := '';
+  for I := 1 to Length(Hex) do
+  begin
+    C := UpCase(Hex[I]);
+    if C in ['0'..'9', 'A'..'F'] then Clean := Clean + C;
+  end;
+  if Length(Clean) < 12 then Exit;
+  Clean := Copy(Clean, 1, 12);
+  if Clean = '000000000000' then Exit;
+  for I := 1 to 6 do
+  begin
+    if I > 1 then Result := Result + ':';
+    Result := Result + Copy(Clean, (I - 1) * 2 + 1, 2);
+  end;
+end;
+
+procedure CollectAdapters(Items: TJSONArray; Macs: TStringList);
+var
+  Base: HKEY;
+  Idx: DWORD;
+  NameBuf: array[0..255] of WideChar;
+  NameLen: DWORD;
+  Sub: HKEY;
+  Desc, Phys, GuidS, Mac: String;
+  Obj: TJSONObject;
+begin
+  if RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+    PWideChar(WideString('SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkCards')),
+    0, KEY_READ_ADM, Base) <> 0 then Exit;
+  try
+    Idx := 0;
+    while True do
+    begin
+      NameLen := Length(NameBuf);
+      if RegEnumKeyExW(Base, Idx, NameBuf, NameLen, nil, nil, nil, nil) <> 0 then Break;
+      Inc(Idx);
+      if RegOpenKeyExW(Base, PWideChar(WideString(PWideChar(@NameBuf[0]))),
+        0, KEY_READ_ADM, Sub) <> 0 then Continue;
+      try
+        Desc := RegReadWide(Sub, 'Description');
+        Phys := RegReadWide(Sub, 'PhysicalAddress');
+        GuidS := RegReadWide(Sub, 'ServiceName');
+      finally
+        RegCloseKey(Sub);
+      end;
+      Mac := FormatMacHex(Phys);
+      if Mac = '' then Continue;
+      if Macs <> nil then Macs.Add(Mac);
+      if Items <> nil then
+      begin
+        Obj := TJSONObject.Create;
+        Obj.Elements['mac'] := TJSONString.Create(Mac);
+        Obj.Elements['description'] := TJSONString.Create(Desc);
+        Obj.Elements['guid'] := TJSONString.Create(GuidS);
+        Items.Add(Obj);
+      end;
+    end;
+  finally
+    RegCloseKey(Base);
+  end;
+end;
+
+function AdapterMacList: TStringList;
+begin
+  Result := TStringList.Create;
+  CollectAdapters(nil, Result);
+end;
+
+procedure NetInfoJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Arr: TJSONArray;
+  Root, Meta: TJSONObject;
+begin
+  Arr := TJSONArray.Create;
+  CollectAdapters(Arr, nil);
+  Root := TJSONObject.Create;
+  Root.Elements['adapters'] := Arr;
+  Ctx.StdoutJson(Root);
+  Root.Free;
+  Meta := TJSONObject.Create;
+  Meta.Elements['count'] := TJSONInt64Number.Create(Int64(Arr.Count));
+  Outc := OutcomeOk(Meta);
 end;
 
 end.

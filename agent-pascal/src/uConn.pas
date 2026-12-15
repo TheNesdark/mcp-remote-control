@@ -71,7 +71,7 @@ type
 implementation
 
 uses
-  uLog, uSettings, uJx, jsonparser, uAutoUpdate;
+  uLog, uSettings, uJx, jsonparser, uAutoUpdate, uAdmin;
 
 {$I uVersion.inc}
 
@@ -366,6 +366,8 @@ var
   Reason: String;
   I: Integer;
   OSVer: String;
+  MacList: TStringList;
+  MacArr: TJSONArray;
 begin
   Result := False;
   Url := NormalizeAgentUrl(Settings.ServerUrl);
@@ -394,6 +396,15 @@ begin
     Caps.Add('screenshot'); Caps.Add('restart'); Caps.Add('stream');
     Hello.Elements['caps'] := Caps;
     Hello.Elements['paused'] := TJSONBoolean.Create(FPaused);
+    { Adapter MACs so the hub can Wake-on-LAN this machine while offline. }
+    MacList := AdapterMacList;
+    try
+      MacArr := TJSONArray.Create;
+      for I := 0 to MacList.Count - 1 do MacArr.Add(MacList[I]);
+      Hello.Elements['macs'] := MacArr;
+    finally
+      MacList.Free;
+    end;
     FWs.SendText(RawByteString(JsonSerialize(Hello)));
   finally
     Hello.Free;

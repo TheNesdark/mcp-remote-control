@@ -51,6 +51,21 @@ export const JOB_TYPES = [
   "registry.get",
   "registry.set",
   "registry.delete",
+  "services.list",
+  "services.start",
+  "services.stop",
+  "tasks.list",
+  "eventlog.query",
+  "disk.health",
+  "updates.pending",
+  "clipboard.get",
+  "clipboard.set",
+  "net.info",
+  "terminal.open",
+  "terminal.write",
+  "terminal.read",
+  "terminal.close",
+  "fs.stat",
 ] as const;
 export const JobType = z.enum(JOB_TYPES);
 export type JobType = z.infer<typeof JobType>;
@@ -258,6 +273,8 @@ export const HelloMsg = z.object({
   tags: z.array(z.string()).default([]),
   caps: z.array(z.string()).default([]),
   paused: z.boolean().default(false),
+  /** Adapter MAC addresses (Pascal agents), so the hub can Wake-on-LAN the machine while it is offline. */
+  macs: z.array(z.string().max(32)).max(16).default([]),
 });
 
 export const HeartbeatMsg = z.object({

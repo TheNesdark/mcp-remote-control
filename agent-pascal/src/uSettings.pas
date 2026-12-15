@@ -7,7 +7,9 @@
   Mirrors agent-dotnet/src/Settings.cs (DPAPI token included). The Pascal
   build keeps its install/log dir separate (mrc-remote-control-pascal) so
   it can run next to the .NET agent during the migration test; the config
-  file itself stays %APPDATA%\mcp-remote-control\agent.json by default. }
+  file lives in that dir (%LOCALAPPDATA%\mrc-remote-control-pascal\agent.json,
+  same as the installer's --config) with a one-time read fallback to the
+  old Roaming %APPDATA%\mcp-remote-control\agent.json so identities migrate. }
 unit uSettings;
 
 interface
@@ -420,7 +422,14 @@ begin
     with the baked-in hub) so the user can set the agent name; saving
     (or even cancelling) then connects with the embedded defaults. }
   Path := Args.Get('config');
-  if Path = '' then Path := IncludeTrailingPathDelimiter(DataDir) + 'agent.json';
+  if Path = '' then
+  begin
+    { First run only when neither the primary (Local) nor the legacy
+      (Roaming) config exists — the legacy file still counts, it migrates. }
+    Result := not FileExists(IncludeTrailingPathDelimiter(LocalDir) + 'agent.json') and
+      not FileExists(IncludeTrailingPathDelimiter(DataDir) + 'agent.json');
+    Exit;
+  end;
   Result := not FileExists(Path);
 end;
 
@@ -453,13 +462,28 @@ var
   F: Boolean;
   Arr: TJSONArray;
   I: Integer;
+  ReadPath, LegacyPath: String;
 begin
   if Settings = nil then Settings := TAgentSettings.Create;
+  { One config location: %LOCALAPPDATA%\mrc-remote-control-pascal\agent.json
+    (the installer's --config). The old Roaming default is read once as a
+    fallback when the primary file does not exist yet, so an existing
+    identity/name migrates instead of forking a second agent; the next
+    save (SettingsSaveConfig -> Settings.ConfigPath) lands in the primary. }
   Settings.ConfigPath := Args.Get('config');
+  ReadPath := Settings.ConfigPath;
   if Settings.ConfigPath = '' then
-    Settings.ConfigPath := IncludeTrailingPathDelimiter(DataDir) + 'agent.json';
+  begin
+    Settings.ConfigPath := IncludeTrailingPathDelimiter(LocalDir) + 'agent.json';
+    ReadPath := Settings.ConfigPath;
+    if not FileExists(ReadPath) then
+    begin
+      LegacyPath := IncludeTrailingPathDelimiter(DataDir) + 'agent.json';
+      if FileExists(LegacyPath) then ReadPath := LegacyPath;
+    end;
+  end;
 
-  Cfg := ReadConfigObj(Settings.ConfigPath);
+  Cfg := ReadConfigObj(ReadPath);
   CfgExisted := Cfg <> nil;
 
   FileName := ''; FileServer := ''; FileId := '';
@@ -517,7 +541,7 @@ begin
   if not Args.Has('paused') then
   begin
     // config paused field
-    Cfg := ReadConfigObj(Settings.ConfigPath);
+    Cfg := ReadConfigObj(ReadPath);
     if Cfg <> nil then
     try
       Settings.Paused := JS_BoolTrue(Cfg, 'paused');
@@ -536,7 +560,7 @@ begin
     Settings.LogFile := EnvGet('MRC_LOG_FILE');
   if (Settings.LogFile = '') and not Args.Has('config') then
   begin
-    Cfg := ReadConfigObj(Settings.ConfigPath);
+    Cfg := ReadConfigObj(ReadPath);
     if Cfg <> nil then
     try
       Settings.LogFile := JS_Str(Cfg, 'logFile', '');

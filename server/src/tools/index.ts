@@ -22,6 +22,7 @@ import { registerAgentScreenshot } from "./agent-screenshot.ts";
 import { registerAgentStream } from "./agent-stream.ts";
 import { registerAgentCuaTools } from "./agent-cua.ts";
 import { registerAgentServices } from "./agent-services.ts";
+import { registerAgentNative } from "./agent-native.ts";
 import { registerAgentsList } from "./agents-list.ts";
 
 export interface ToolsOptions {
@@ -71,4 +72,5 @@ export function registerTools(server: McpServer, hub: Hub, options: ToolsOptions
   registerAgentTime(server, hub, audit);
   registerAgentSessions(server, hub, audit);
   registerAgentRegistry(server, hub, audit);
+  registerAgentNative(server, hub, audit);
 }

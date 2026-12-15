@@ -32,6 +32,8 @@ export interface AgentMeta {
   version?: string;
   name?: string;
   tags?: string[];
+  /** Adapter MACs advertised in the hello (hub memory only; not persisted). */
+  macs?: string[];
 }
 
 export function hashToken(token: string): string {

@@ -49,6 +49,8 @@ export interface AgentRecord {
   tags: string[];
   caps: string[];
   paused: boolean;
+  /** Adapter MACs last advertised by the agent (hello / net.info), for Wake-on-LAN while offline. */
+  macs: string[];
   online: boolean;
   connectedAt: number | null;
   lastSeen: number | null;
@@ -445,6 +447,7 @@ export class Hub {
         tags: hello.tags,
         caps: hello.caps,
         paused: hello.paused,
+        macs: hello.macs ?? [],
         online: false,
         connectedAt: null,
         lastSeen: null,
@@ -462,6 +465,7 @@ export class Hub {
       tags: hello.tags,
       caps: hello.caps,
       paused: hello.paused,
+      macs: hello.macs && hello.macs.length > 0 ? hello.macs : record.macs,
       online: true,
       connectedAt: Date.now(),
       lastSeen: Date.now(),
@@ -571,6 +575,12 @@ export class Hub {
       throw new HubError("ambiguous_agent", `Multiple agents are named '${ref}'; use the agent id instead.`);
     }
     throw new HubError("unknown_agent", `Unknown agent '${ref}'. Use agents_list to see the available agents.`);
+  }
+
+  /** Refresh an agent's advertised MACs (e.g. after a net.info job); used by Wake-on-LAN. */
+  setMacs(agentId: string, macs: string[]): void {
+    const record = this.agents.get(agentId);
+    if (record && macs.length > 0) record.macs = macs;
   }
 
   private assertAgentReady(record: AgentRecord): void {

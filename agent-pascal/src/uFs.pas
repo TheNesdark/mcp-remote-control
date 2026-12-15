@@ -11,6 +11,7 @@ procedure FsListJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure FsReadJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure FsWriteJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 procedure FsHashJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+procedure FsStatJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 
 implementation
 
@@ -293,6 +294,34 @@ begin
   Meta.Elements['sha256'] := TJSONString.Create(Sha256HexOfFile(Path));
   Meta.Elements['size'] := TJSONInt64Number.Create(Size);
   Outc := OutcomeOk(Meta);
+end;
+
+procedure FsStatJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
+var
+  Path: String;
+  FoundP: Boolean;
+  Entry, Meta: TJSONObject;
+begin
+  Path := JS_StrOrNil(Params, 'path', FoundP);
+  if (not FoundP) or (Path = '') then
+  begin
+    Outc := OutcomeFail('invalid fs.stat params: path: Required');
+    Exit;
+  end;
+  if not FileExists(Path) and not DirectoryExists(Path) then
+  begin
+    Outc := OutcomeFail(Format('ENOENT: no such file or directory ''%s''', [Path]));
+    Exit;
+  end;
+  Entry := FileEntry(Path);
+  Entry.Elements['path'] := TJSONString.Create(Path);
+  Ctx.StdoutJson(Entry);
+  Meta := TJSONObject.Create;
+  Meta.Elements['exists'] := TJSONBoolean.Create(True);
+  if Entry.IndexOfName('size') >= 0 then
+    Meta.Elements['size'] := Entry.Elements['size'].Clone;
+  Outc := OutcomeOk(Meta);
+  Entry.Free;
 end;
 
 end.

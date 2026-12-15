@@ -6,7 +6,7 @@ uses
   SysUtils, Classes, Windows, fpjson,
   uLog, uJx, uSettings, uJobs, uConn, uWs,
   uExec, uFs, uPs, uSysInfo, uShot,
-  uCua, uBrowser, uMedia, uMisc, uWatchdog, uTray, uAutoUpdate, uAdmin;
+  uCua, uBrowser, uMedia, uMisc, uWatchdog, uTray, uAutoUpdate, uAdmin, uTerm;
 
 {$IFDEF EMBED_VERSION}
 {$R 'version.res'}
@@ -18,6 +18,7 @@ var
   GFatal: Boolean = False;
   GFatalReason: String = '';
   GExitRequested: Boolean = False;
+  MainMutexName: String = 'Local\Mrc.Agent.MainPascal';
 
 procedure OnFatalProc(const Reason: String);
 begin
@@ -100,6 +101,7 @@ var
   TrayWanted: Boolean;
   Msg: TMsg;
   Line: String;
+  MainMutex: THandle;
 begin
   { Internal strings are CP1252 by contract (see uJx): pin the FPC
     default codepage to 1252 so AnsiString conversions behave the same
@@ -119,6 +121,22 @@ begin
   begin
     LogSetFile(DefaultLogFile);
     Halt(WatchdogRun);
+  end;
+
+  { Single instance per logon session: a second bare launch (double-click
+    while the installed agent already runs) used to spawn a duplicate
+    process/identity. The mutex is held for the process lifetime (never
+    closed on purpose); the watchdog child above does not take it. }
+  MainMutex := CreateMutex(nil, False, PChar(MainMutexName));
+  if (MainMutex <> 0) and (GetLastError = ERROR_ALREADY_EXISTS) then
+  begin
+    LogSetFile(DefaultLogFile);
+    LogWarn('another instance is already running; exiting',
+      '{"pid":' + IntToStr(GetCurrentProcessId) + '}');
+    if not Args.FlagTrue('console') then
+      MessageBoxW(0, PWideChar(WideString('El agente ya est' + Char(225) + ' en ejecuci' + Char(243) + 'n.')),
+        PWideChar(WideString('rc-agent')), MB_OK or MB_ICONINFORMATION);
+    Halt(0);
   end;
 
   LoadSettings(Args);
@@ -187,6 +205,21 @@ begin
   Jobs.Register('registry.get', @RegistryGetJob);
   Jobs.Register('registry.set', @RegistrySetJob);
   Jobs.Register('registry.delete', @RegistryDeleteJob);
+  Jobs.Register('services.list', @ServicesListJob);
+  Jobs.Register('services.start', @ServicesStartJob);
+  Jobs.Register('services.stop', @ServicesStopJob);
+  Jobs.Register('tasks.list', @TasksListJob);
+  Jobs.Register('eventlog.query', @EventLogJob);
+  Jobs.Register('disk.health', @DiskHealthJob);
+  Jobs.Register('updates.pending', @UpdatesPendingJob);
+  Jobs.Register('clipboard.get', @ClipboardGetJob);
+  Jobs.Register('clipboard.set', @ClipboardSetJob);
+  Jobs.Register('net.info', @NetInfoJob);
+  Jobs.Register('terminal.open', @TermOpenJob);
+  Jobs.Register('terminal.write', @TermWriteJob);
+  Jobs.Register('terminal.read', @TermReadJob);
+  Jobs.Register('terminal.close', @TermCloseJob);
+  Jobs.Register('fs.stat', @FsStatJob);
 
   ConnThread := TConnThread.Create(Conn);
 
