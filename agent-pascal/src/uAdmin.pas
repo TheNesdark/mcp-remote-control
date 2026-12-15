@@ -2139,8 +2139,10 @@ const
   CF_TEXT_ADM = 1;
   CF_UNICODETEXT_ADM = 13;
 
-function IsClipboardFormatAdm(format: Cardinal): BOOL;
-  stdcall; external 'user32.dll' name 'IsClipboardFormat';
+{ NOTE: do not import IsClipboardFormat from user32.dll — it is missing
+  from some Windows user32 builds and the loader then refuses to start
+  the process at all (entry point not found). GetClipboardData returning
+  0 already means "format not available", so no format probe is needed. }
 
 procedure ClipboardGetJob(Params: TJSONData; Ctx: TJobContext; var Outc: TJobOutcome);
 var
@@ -2164,11 +2166,9 @@ begin
     Exit;
   end;
   try
-    if IsClipboardFormatAdm(CF_UNICODETEXT_ADM) then
+    H := GetClipboardData(CF_UNICODETEXT_ADM);
+    if H <> 0 then
     begin
-      H := GetClipboardData(CF_UNICODETEXT_ADM);
-      if H <> 0 then
-      begin
         P := GlobalLock(H);
         if P <> nil then
         try
@@ -2185,13 +2185,10 @@ begin
         finally
           GlobalUnlock(H);
         end;
-      end;
     end;
-    if IsClipboardFormatAdm(CF_TEXT_ADM) then
+    H := GetClipboardData(CF_TEXT_ADM);
+    if H <> 0 then
     begin
-      H := GetClipboardData(CF_TEXT_ADM);
-      if H <> 0 then
-      begin
         P := GlobalLock(H);
         if P <> nil then
         try
@@ -2213,7 +2210,6 @@ begin
         finally
           GlobalUnlock(H);
         end;
-      end;
     end;
     Root.Elements['available'] := TJSONBoolean.Create(False);
     Root.Elements['format'] := TJSONString.Create('none');
