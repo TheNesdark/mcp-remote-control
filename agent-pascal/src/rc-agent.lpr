@@ -133,9 +133,10 @@ begin
     LogSetFile(DefaultLogFile);
     LogWarn('another instance is already running; exiting',
       '{"pid":' + IntToStr(GetCurrentProcessId) + '}');
-    if not Args.FlagTrue('console') then
-      MessageBoxW(0, PWideChar(WideString('El agente ya est' + Char(225) + ' en ejecuci' + Char(243) + 'n.')),
-        PWideChar(WideString('rc-agent')), MB_OK or MB_ICONINFORMATION);
+    { Silent exit by policy: no window is ever shown to the end user except
+      the first-run form on a genuine first install. A modal dialog here
+      could sit unanswered on screen forever (e.g. racing a swap relaunch)
+      with the agent unreachable and no watchdog running. }
     Halt(0);
   end;
 
