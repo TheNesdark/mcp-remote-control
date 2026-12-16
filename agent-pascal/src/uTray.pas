@@ -41,7 +41,7 @@ var
 implementation
 
 uses
-  uLog, uSettings, uJx, uMisc, uProc, jsonparser, fpjson;
+  uLog, uSettings, uJx, uMisc, uProc, uWatchdog, jsonparser, fpjson;
 
 {$I uVersion.inc}
 
@@ -395,6 +395,7 @@ begin
     '{"name":"' + JsonEscape(NameS) + '"}');
   if ExePath <> '' then
     AutostartSetCommand(ExePath, NameS, ServerS, Settings.Token);
+  WatchdogUpdateArgsFile;
   GDlg.Saved := True;
   GDlg.Done := True;
   DestroyWindow(GDlg.Wnd);

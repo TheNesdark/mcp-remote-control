@@ -12,6 +12,11 @@ uses
 function WatchdogIsRunning: Boolean;
 procedure WatchdogStart;
 procedure WatchdogAskStop;
+{ Rewrite agent.args from the live Settings (called after a settings
+  write): without this the watchdog would relaunch a crashed/restarted
+  agent with the stale argv — and a stale --name there wins over the
+  updated config at LoadSettings, resurrecting the old name. }
+procedure WatchdogUpdateArgsFile;
 function WatchdogRun: Integer;
 
 implementation
@@ -131,7 +136,8 @@ begin
     (Lower = 'console') or (Lower = 'no-watchdog');
 end;
 
-procedure WriteArgsFile;
+function BuildArgsLine(const PatchName, PatchServer, PatchConfig,
+  PatchLog: String): String;
 var
   I: Integer;
   Arg, Key, Val: String;
@@ -169,6 +175,10 @@ begin
     end;
     if IsValuedFlag(LowerCase(Key)) then
     begin
+      if SameText(Key, 'name') and (PatchName <> '') then Val := PatchName
+      else if SameText(Key, 'server') and (PatchServer <> '') then Val := PatchServer
+      else if SameText(Key, 'config') and (PatchConfig <> '') then Val := PatchConfig
+      else if SameText(Key, 'log-file') and (PatchLog <> '') then Val := PatchLog;
       if Out <> '' then Out := Out + ' ';
       Out := Out + '--' + Key;
       if Val <> '' then Out := Out + '=' + Val;
@@ -181,7 +191,19 @@ begin
     end;
     Inc(I);
   end;
-  WriteTextFile(ArgsFilePath, Out);
+  Result := Out;
+end;
+
+procedure WriteArgsFile;
+begin
+  WriteTextFile(ArgsFilePath, BuildArgsLine('', '', '', ''));
+end;
+
+procedure WatchdogUpdateArgsFile;
+begin
+  if Settings = nil then Exit;
+  WriteTextFile(ArgsFilePath, BuildArgsLine(Settings.Name, Settings.ServerUrl,
+    Settings.ConfigPath, Settings.LogFile));
 end;
 
 function ReadArgsFile: String;

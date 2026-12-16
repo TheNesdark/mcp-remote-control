@@ -517,6 +517,10 @@ begin
     else
       AutostartSetCommand(Exe, NameS, ServerS, Settings.Token);
   end;
+  { Keep the watchdog's relaunch argv in sync with the just-written
+    settings, or a watchdog relaunch would resurrect the old values
+    (stale --name in agent.args wins over the updated config). }
+  WatchdogUpdateArgsFile;
 
   if AutoStartReq then
   begin
