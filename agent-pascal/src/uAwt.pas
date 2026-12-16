@@ -120,6 +120,19 @@ var
   LastOk: Boolean;
   LastAttachIso: String;
 
+  { Persistent attach-launcher session: one java process (McpAwtAttach
+    --serve) reused across operations instead of a JVM startup per op.
+    The attach/loadAgent handshake still happens per operation inside
+    the launcher; only the launcher JVM is reused. SessLock serializes
+    requests (line protocol has no multiplexing). }
+  SessLock: TRTLCriticalSection;
+  SessProc: THandle = 0;
+  SessIn: THandle = 0;   // parent writes requests here (launcher stdin)
+  SessOut: THandle = 0;  // parent reads replies here (launcher stdout)
+  SessBuf: String = '';
+  SessCmdKey: String = '';
+  SessFailUntil: Int64 = 0;
+
 function AwtHelperEmbedded: Boolean;
 begin
 {$IFDEF EMBED_HELPER}
@@ -512,7 +525,291 @@ begin
     Prefix + GuidPart + '.json';
 end;
 
-function RunHelperOnce(Pid: Integer; const Mode, Arg1, Arg2: String;
+{ ---------------- persistent launcher session ---------------- }
+
+type
+  TAwtSecAttr = record
+    nLength: DWORD;
+    lpSecurityDescriptor: Pointer;
+    bInheritHandle: LongBool;
+  end;
+  PAwtSecAttr = ^TAwtSecAttr;
+
+  TAwtStartupInfoW = record
+    cb: DWORD;
+    lpReserved: PWideChar;
+    lpDesktop: PWideChar;
+    lpTitle: PWideChar;
+    dwX: DWORD;
+    dwY: DWORD;
+    dwXSize: DWORD;
+    dwYSize: DWORD;
+    dwXCountChars: DWORD;
+    dwYCountChars: DWORD;
+    dwFillAttribute: DWORD;
+    dwFlags: DWORD;
+    wShowWindow: Word;
+    cbReserved2: Word;
+    lpReserved2: PByte;
+    hStdInput: THandle;
+    hStdOutput: THandle;
+    hStdError: THandle;
+  end;
+
+  TAwtProcInfo = record
+    hProcess: THandle;
+    hThread: THandle;
+    dwProcessId: DWORD;
+    dwThreadId: DWORD;
+  end;
+
+const
+  AWT_STARTF_USESTDHANDLES = $00000100;
+  AWT_CREATE_NO_WINDOW = $08000000;
+  AWT_HANDLE_FLAG_INHERIT = $00000001;
+  AWT_GENERIC_WRITE = $40000000;
+  AWT_FILE_SHARE_READ = $00000001;
+  AWT_CREATE_ALWAYS = 2;
+  AWT_FILE_ATTRIBUTE_NORMAL_ADM = $00000080;
+
+function AwtCreatePipe(out readH: THandle; out writeH: THandle;
+  sa: PAwtSecAttr; size: DWORD): BOOL;
+  stdcall; external 'kernel32.dll' name 'CreatePipe';
+function AwtCreateProcessW(app: PWideChar; cmd: PWideChar; procAttr: Pointer;
+  threadAttr: Pointer; inheritHandles: LongBool; flags: DWORD; env: Pointer;
+  cwd: PWideChar; var si: TAwtStartupInfoW; var pi: TAwtProcInfo): BOOL;
+  stdcall; external 'kernel32.dll' name 'CreateProcessW';
+function AwtPeekNamedPipe(hRead: THandle; buf: Pointer; nBuf: DWORD;
+  readPtr: LPDWORD; availPtr: LPDWORD; remainPtr: LPDWORD): BOOL;
+  stdcall; external 'kernel32.dll' name 'PeekNamedPipe';
+function AwtSetHandleInfo(h: THandle; mask: DWORD; flags: DWORD): BOOL;
+  stdcall; external 'kernel32.dll' name 'SetHandleInformation';
+function AwtCreateFileW(name: PWideChar; access: DWORD; share: DWORD;
+  sa: PAwtSecAttr; creation: DWORD; flags: DWORD; template: THandle): THandle;
+  stdcall; external 'kernel32.dll' name 'CreateFileW';
+
+{ Caller must hold SessLock. }
+procedure SessKillLocked;
+begin
+  if SessProc <> 0 then
+  begin
+    if WaitForSingleObject(SessProc, 0) = WAIT_TIMEOUT then
+      TerminateProcess(SessProc, 1);
+    CloseHandle(SessProc);
+    SessProc := 0;
+  end;
+  if SessIn <> 0 then begin CloseHandle(SessIn); SessIn := 0; end;
+  if SessOut <> 0 then begin CloseHandle(SessOut); SessOut := 0; end;
+  SessBuf := '';
+  SessCmdKey := '';
+end;
+
+{ Caller must hold SessLock. }
+function SessAliveLocked: Boolean;
+begin
+  Result := (SessProc <> 0) and (WaitForSingleObject(SessProc, 0) = WAIT_TIMEOUT);
+end;
+
+{ Caller must hold SessLock. }
+function SessSpawn(const Pid: Integer; out ErrText: String): Boolean;
+var
+  Jar, JavaExe, ToolsJar, Cp, CmdLineS, ErrPath: String;
+  UseModules: Boolean;
+  Sa: TAwtSecAttr;
+  Si: TAwtStartupInfoW;
+  Pi: TAwtProcInfo;
+  InRead, InWrite, OutRead, OutWrite, ErrH: THandle;
+  CmdLine: WideString;
+begin
+  Result := False;
+  ErrText := '';
+  Jar := EnsureHelperJar(ErrText);
+  if Jar = '' then Exit;
+  JavaExe := FindJavaExe(Pid, UseModules, ToolsJar);
+  if JavaExe = '' then
+  begin
+    ErrText := 'no java executable found for the target JVM';
+    Exit;
+  end;
+  Cp := Jar;
+  if ToolsJar <> '' then Cp := Cp + ';' + ToolsJar;
+  CmdLineS := QuoteArg(JavaExe);
+  if UseModules then CmdLineS := CmdLineS + ' --add-modules ' + QuoteArg('jdk.attach');
+  CmdLineS := CmdLineS + ' -cp ' + QuoteArg(Cp) + ' McpAwtAttach --serve ' + QuoteArg(Jar);
+
+  if SessAliveLocked and (SessCmdKey = CmdLineS) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  SessKillLocked;
+
+  FillChar(Sa, SizeOf(Sa), 0);
+  Sa.nLength := SizeOf(Sa);
+  Sa.bInheritHandle := True;
+  InRead := 0; InWrite := 0; OutRead := 0; OutWrite := 0; ErrH := 0;
+  if not AwtCreatePipe(InRead, InWrite, @Sa, 0) then
+  begin
+    ErrText := 'persistent launcher: CreatePipe(stdin) failed: ' + SysErrorMessage(GetLastError);
+    Exit;
+  end;
+  if not AwtCreatePipe(OutRead, OutWrite, @Sa, 0) then
+  begin
+    CloseHandle(InRead);
+    CloseHandle(InWrite);
+    ErrText := 'persistent launcher: CreatePipe(stdout) failed: ' + SysErrorMessage(GetLastError);
+    Exit;
+  end;
+  ErrPath := TempFileName('mrc-awt-serve-err-');
+  ErrH := AwtCreateFileW(PWideChar(WideString(ErrPath)), AWT_GENERIC_WRITE,
+    AWT_FILE_SHARE_READ, @Sa, AWT_CREATE_ALWAYS, AWT_FILE_ATTRIBUTE_NORMAL_ADM, 0);
+  if ErrH = INVALID_HANDLE_VALUE then
+  begin
+    CloseHandle(InRead);
+    CloseHandle(InWrite);
+    CloseHandle(OutRead);
+    CloseHandle(OutWrite);
+    ErrText := 'persistent launcher: cannot create stderr file: ' + SysErrorMessage(GetLastError);
+    Exit;
+  end;
+  { Parent ends must not be inherited, or the launcher never sees EOF on
+    stdin and orphans when the agent exits. }
+  AwtSetHandleInfo(InWrite, AWT_HANDLE_FLAG_INHERIT, 0);
+  AwtSetHandleInfo(OutRead, AWT_HANDLE_FLAG_INHERIT, 0);
+
+  FillChar(Si, SizeOf(Si), 0);
+  Si.cb := SizeOf(Si);
+  Si.dwFlags := AWT_STARTF_USESTDHANDLES;
+  Si.hStdInput := InRead;
+  Si.hStdOutput := OutWrite;
+  Si.hStdError := ErrH;
+  FillChar(Pi, SizeOf(Pi), 0);
+  CmdLine := WideString(CmdLineS);
+  if not AwtCreateProcessW(nil, PWideChar(CmdLine), nil, nil, True,
+    AWT_CREATE_NO_WINDOW, nil, nil, Si, Pi) then
+  begin
+    ErrText := 'persistent launcher: cannot start java: ' + SysErrorMessage(GetLastError);
+    CloseHandle(InRead);
+    CloseHandle(InWrite);
+    CloseHandle(OutRead);
+    CloseHandle(OutWrite);
+    CloseHandle(ErrH);
+    Exit;
+  end;
+  CloseHandle(Pi.hThread);
+  CloseHandle(InRead);
+  CloseHandle(OutWrite);
+  CloseHandle(ErrH);
+  SessProc := Pi.hProcess;
+  SessIn := InWrite;
+  SessOut := OutRead;
+  SessBuf := '';
+  SessCmdKey := CmdLineS;
+  Result := True;
+end;
+
+{ One request/response round-trip on the persistent launcher.
+  Returns True only with a usable OK payload; every other outcome is
+  reported via ErrText and the caller falls back to the one-shot path. }
+function SessRequest(Pid: Integer; const Mode, Arg1, Arg2: String;
+  HasArg1, HasArg2: Boolean; out Res: String; out ErrText: String): Boolean;
+var
+  Payload, Line, Resp: String;
+  Written: DWORD;
+  Deadline: Int64;
+  Avail, NRead: DWORD;
+  Chunk: array[0..8191] of Byte;
+  Raw: RawByteString;
+  P: Integer;
+begin
+  Result := False;
+  Res := '';
+  ErrText := '';
+  EnterCriticalSection(SessLock);
+  try
+    if Int64(GetTickCount64) < SessFailUntil then
+    begin
+      ErrText := 'persistent launcher in cooldown';
+      Exit;
+    end;
+    if not SessSpawn(Pid, ErrText) then
+    begin
+      SessFailUntil := Int64(GetTickCount64) + 60000;
+      Exit;
+    end;
+    Payload := IntToStr(Pid) + #9 + Mode;
+    if HasArg1 then Payload := Payload + #9 + Arg1;
+    if HasArg2 then Payload := Payload + #9 + Arg2;
+    Line := B64Encode(RawByteString(Payload)) + #10;
+    Written := 0;
+    if not WriteFile(SessIn, Line[1], Length(Line), Written, nil) or
+      (Written <> DWORD(Length(Line))) then
+    begin
+      ErrText := 'persistent launcher write failed: ' + SysErrorMessage(GetLastError);
+      SessKillLocked;
+      SessFailUntil := Int64(GetTickCount64) + 60000;
+      Exit;
+    end;
+    Deadline := Int64(GetTickCount64) + AttachTimeoutMs;
+    Resp := '';
+    while True do
+    begin
+      P := Pos(#10, SessBuf);
+      if P > 0 then
+      begin
+        Resp := Copy(SessBuf, 1, P - 1);
+        Delete(SessBuf, 1, P);
+        Break;
+      end;
+      if Int64(GetTickCount64) > Deadline then
+      begin
+        ErrText := 'persistent launcher timed out';
+        SessKillLocked;
+        SessFailUntil := Int64(GetTickCount64) + 60000;
+        Exit;
+      end;
+      if not SessAliveLocked then
+      begin
+        ErrText := 'persistent launcher exited';
+        SessKillLocked;
+        SessFailUntil := Int64(GetTickCount64) + 60000;
+        Exit;
+      end;
+      Avail := 0;
+      if AwtPeekNamedPipe(SessOut, nil, 0, nil, @Avail, nil) and (Avail > 0) then
+      begin
+        if Avail > SizeOf(Chunk) then Avail := SizeOf(Chunk);
+        NRead := 0;
+        if ReadFile(SessOut, Chunk, Avail, NRead, nil) and (NRead > 0) then
+        begin
+          SetLength(Raw, NRead);
+          Move(Chunk[0], Raw[1], NRead);
+          SessBuf := SessBuf + String(Raw);
+        end
+        else
+          Sleep(10);
+      end
+      else
+        Sleep(10);
+    end;
+    Resp := Trim(Resp);
+    if Copy(Resp, 1, 3) = 'OK ' then
+    begin
+      Res := String(B64Decode(Copy(Resp, 4, MaxInt)));
+      Result := Res <> '';
+      if not Result then ErrText := 'persistent launcher returned empty output';
+    end
+    else if Copy(Resp, 1, 4) = 'ERR ' then
+      ErrText := 'java attach (persistent) failed: ' +
+        String(B64Decode(Copy(Resp, 5, MaxInt)))
+    else
+      ErrText := 'persistent launcher bad reply';
+  finally
+    LeaveCriticalSection(SessLock);
+  end;
+end;
+
+function RunHelperShot(Pid: Integer; const Mode, Arg1, Arg2: String;
   HasArg1, HasArg2, LegacyOptions: Boolean;
   out ErrText: String): String;
 var
@@ -590,6 +887,35 @@ begin
     try SysUtils.DeleteFile(OutFile); except end;
   end;
   Track(True, '', StartTick);
+end;
+
+{ Persistent-first dispatcher: reuse the launcher JVM when possible
+  (skips a JVM startup per operation), fall back to the proven one-shot
+  spawn on any persistent failure. Legacy-protocol JVMs always use the
+  one-shot path, exactly as before. }
+function RunHelperOnce(Pid: Integer; const Mode, Arg1, Arg2: String;
+  HasArg1, HasArg2, LegacyOptions: Boolean;
+  out ErrText: String): String;
+var
+  StartTick: Int64;
+  PersErr: String;
+begin
+  Result := '';
+  ErrText := '';
+  StartTick := Int64(GetTickCount64);
+  if not LegacyOptions then
+  begin
+    PersErr := '';
+    if SessRequest(Pid, Mode, Arg1, Arg2, HasArg1, HasArg2, Result, PersErr) then
+    begin
+      Track(True, '', StartTick);
+      Exit;
+    end;
+    if Pos('persistent launcher', PersErr) = 1 then
+      LogWarn('awt: persistent launcher unavailable, using one-shot attach',
+        '{"pid":' + IntToStr(Pid) + ',"error":"' + JsonEscape(PersErr) + '"}');
+  end;
+  Result := RunHelperShot(Pid, Mode, Arg1, Arg2, HasArg1, HasArg2, LegacyOptions, ErrText);
 end;
 
 procedure NoteAttachFail(Pid: Integer; const Mode, ErrText: String);
@@ -1601,11 +1927,19 @@ end;
 
 initialization
   InitializeCriticalSection(Gate);
+  InitializeCriticalSection(SessLock);
   LegacyByPid := TStringList.Create;
   LegacyByPid.CaseSensitive := False;
   AttachFail := TStringList.Create;
   AttachFail.CaseSensitive := False;
 finalization
+  EnterCriticalSection(SessLock);
+  try
+    SessKillLocked;
+  finally
+    LeaveCriticalSection(SessLock);
+  end;
+  DeleteCriticalSection(SessLock);
   LegacyByPid.Free;
   AttachFail.Free;
   DeleteCriticalSection(Gate);
