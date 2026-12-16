@@ -55,6 +55,9 @@ type
     OnWelcome: TNotifyStringEvent;
     OnFatal: TNotifyStringEvent;
     OnPausedChanged: TNotifySenderProc;
+    { Fired on welcome and on disconnect so the tray tooltip can follow
+      the real connection state instead of freezing at startup time. }
+    OnConnectionChanged: TNotifySenderProc;
     constructor Create(Jobs: TJobManager; Streams: TStreamMgr);
     destructor Destroy; override;
     procedure Run;
@@ -258,6 +261,7 @@ begin
       StartHeartbeat(Interval);
       LogInfo('welcomed', '{"agentId":"' + JsonEscape(NewId) + '"}');
       if Assigned(OnWelcome) then OnWelcome(NewId);
+      if Assigned(OnConnectionChanged) then OnConnectionChanged(Self);
       AutoUpdateSchedule(
         JS_Str(Root, 'pascalLatestVersion', ''),
         JS_Str(Root, 'pascalBinaryUnc', ''),
@@ -417,6 +421,7 @@ begin
   Code := FWs.CloseCode;
   Reason := FWs.CloseReason;
   FHadWelcome := False;
+  if Assigned(OnConnectionChanged) then OnConnectionChanged(Self);
   FJobs.CancelAll;
   if FStreams <> nil then FStreams.StopAll;
   Result := FReconnectRequested;

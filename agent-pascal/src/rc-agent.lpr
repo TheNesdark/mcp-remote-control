@@ -102,6 +102,12 @@ var
   Msg: TMsg;
   Line: String;
   MainMutex: THandle;
+
+procedure TrayConnectionChanged(Sender: TObject);
+begin
+  if Tray <> nil then Tray.UpdateStatus;
+end;
+
 begin
   { Internal strings are CP1252 by contract (see uJx): pin the FPC
     default codepage to 1252 so AnsiString conversions behave the same
@@ -172,6 +178,7 @@ begin
   Streams := TStreamManager.Create(@Conn.SendJsonString);
   Conn.SetStreams(Streams);
   Conn.OnFatal := @OnFatalProc;
+  Conn.OnConnectionChanged := @TrayConnectionChanged;
 
   Jobs.Register('exec', @ExecJob);
   Jobs.Register('info', @InfoJob);

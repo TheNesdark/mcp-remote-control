@@ -216,10 +216,13 @@ end;
 
 procedure TTray.HandleCallback(MsgCode: Cardinal);
 const
+  WM_MOUSEMOVE = $0200;
   WM_LBUTTONDBLCLK = $0203;
   WM_RBUTTONUP = $0205;
 begin
-  if MsgCode = WM_LBUTTONDBLCLK then
+  if MsgCode = WM_MOUSEMOVE then
+    UpdateStatus // hover: always show the live state, never a stale tip
+  else if MsgCode = WM_LBUTTONDBLCLK then
     TogglePause
   else if MsgCode = WM_RBUTTONUP then
     ShowContextMenu;
