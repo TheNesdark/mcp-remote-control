@@ -278,9 +278,10 @@ Notes:
   relying on it.
 - `MRC_CF_ACCESS_TEAM_DOMAIN` / `MRC_CF_ACCESS_AUD` override the pinned
   defaults; setting either empty disables JWT auth (Bearer-only, LAN).
-- Only the MCP HTTP face needs this. `/screenshots/…` and `/stream/…` on
-  that face still require `MRC_TOKEN`; screenshot results are normally
-  embedded in the tool response, so Gemini does not fetch them.
+- `/screenshots/…` also accepts the same Access JWT (or `MRC_TOKEN`), so a
+  screenshot `downloadUrl` on `https://mcp.hospitalmontelibano.me` works
+  for a browser session authenticated by Access. The tool also embeds the
+  image in the MCP result so vision clients (Gemini) can see it directly.
 
 ## Self-update (OTA)
 

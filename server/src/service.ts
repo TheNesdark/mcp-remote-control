@@ -290,9 +290,10 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
       tls: tlsOptions(config),
       fetch(req) {
         const url = new URL(req.url);
-        // Screenshot downloads for clients on other machines (token-protected).
+        // Screenshot downloads for clients on other machines (token-protected;
+        // also accepts a Cloudflare Access JWT when configured).
         if (url.pathname.startsWith(SCREENSHOT_HTTP_PREFIX)) {
-          return handleScreenshotRequest(req, config.screenshotDir, config.token);
+          return handleScreenshotRequest(req, config.screenshotDir, config.token, cfAccess);
         }
         if (url.pathname.startsWith(STREAM_HTTP_PREFIX)) {
           return handleStreamRequest(req, { hub, streams, token: config.token });

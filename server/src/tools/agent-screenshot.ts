@@ -1,9 +1,13 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { createHash } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { MAX_SCREENSHOT_BASE64_BYTES, SCREENSHOT_FORMATS } from "@mrc/shared";
 import { z } from "zod";
 import { auditToolCall, type AuditLog } from "../audit.ts";
 import type { Hub, JobOutcome } from "../hub.ts";
+import { SCREENSHOT_HTTP_PREFIX } from "../screenshots-http.ts";
+import { scheduleScreenshotPrune } from "../screenshots-retention.ts";
 import { downloadFile } from "../transfers.ts";
 import { toolError } from "./util.ts";
 
@@ -40,22 +44,22 @@ export function decodeScreenshotOutcome(outcome: JobOutcome): { bytes: Buffer } 
 export function registerAgentScreenshot(
   server: McpServer,
   hub: Hub,
-  _screenshotDir: string,
+  screenshotDir: string,
   audit: AuditLog,
-  _screenshotBaseUrl = "",
-  _screenshotKeep = 0,
+  screenshotBaseUrl = "",
+  screenshotKeep = 0,
 ): void {
   server.registerTool(
     "agent_screenshot",
     {
       title: "Screenshot of a remote agent's primary monitor",
       description:
-        "Capture the primary monitor of a remote machine and return the image " +
-        "directly as base64 in the tool result (nothing is stored on the server " +
-        "disk). The agent streams the image straight from the capture. Only the " +
-        "primary monitor is captured. On Windows the agent must run in an " +
-        "interactive desktop session (it fails with a clear error when running " +
-        "as a service/session 0 or when the desktop is locked).",
+        "Capture the primary monitor of a remote machine and return the image. " +
+        "The image is embedded in the tool result (base64) when small enough and " +
+        "also saved on the server so it can be fetched via downloadUrl. Only the " +
+        "primary monitor is captured (use monitor for a specific one). On Windows " +
+        "the agent must run in an interactive desktop session (it fails with a " +
+        "clear error when running as a service/session 0 or when the desktop is locked).",
       inputSchema: {
         agent: z.string().min(1).describe("Agent id or unique name from agents_list."),
         format: z.enum(SCREENSHOT_FORMATS).optional().describe("png (lossless, default) or jpeg (smaller)."),
@@ -92,8 +96,7 @@ export function registerAgentScreenshot(
           bytes = decoded.bytes;
         } else if (meta.path) {
           // Compatibility with older agents that left the image on the remote
-          // disk: pull it into memory through a temp file (nothing is kept on
-          // the hub disk).
+          // disk: pull it into memory through a temp file.
           const { tmpdir } = await import("node:os");
           const { join: pjoin } = await import("node:path");
           const { unlink } = await import("node:fs/promises");
@@ -111,25 +114,37 @@ export function registerAgentScreenshot(
 
         const sha256 = createHash("sha256").update(bytes).digest("hex");
         const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
-        const base64 = bytes.toString("base64");
 
-        const payload = {
+        // Persist on the server so remote MCP clients (Gemini over the
+        // public hostname) can fetch the image by URL. The /screenshots
+        // endpoint accepts the same Access JWT / MRC_TOKEN as /mcp.
+        await mkdir(screenshotDir, { recursive: true });
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+        const ext = format === "jpeg" ? ".jpg" : ".png";
+        const localPath = join(screenshotDir, `shot-${stamp}${ext}`);
+        await writeFile(localPath, bytes);
+        scheduleScreenshotPrune(screenshotDir, screenshotKeep);
+        const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${basename(localPath)}`;
+
+        const payload: Record<string, unknown> = {
           ok: true,
           agent: args.agent,
           format,
+          localPath,
           bytes: bytes.length,
           sha256,
           width: meta.width ?? null,
           height: meta.height ?? null,
+          downloadPath,
+          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}` } : {}),
           embedded: bytes.length <= SCREENSHOT_EMBED_MAX_BYTES,
         };
 
         const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];
         if (bytes.length <= SCREENSHOT_EMBED_MAX_BYTES) {
-          content.push({ type: "image", data: base64, mimeType });
+          content.push({ type: "image", data: bytes.toString("base64"), mimeType });
         } else {
-          (payload as Record<string, unknown>).embedSkipped =
-            `image too large to embed (${bytes.length} bytes); reduce format/quality`;
+          payload.embedSkipped = `image too large to embed (${bytes.length} bytes); reduce format/quality`;
         }
         content.push({ type: "text", text: JSON.stringify(payload, null, 2) });
 

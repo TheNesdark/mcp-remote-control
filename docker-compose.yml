@@ -27,6 +27,9 @@ services:
       MRC_LOG_LEVEL: ${MRC_LOG_LEVEL:-info}
       # OBLIGATORIO en producción (si falta se usa el token inseguro "dev-token")
       MRC_TOKEN: ${MRC_TOKEN:?set MRC_TOKEN in the environment}
+      # URL pública del face MCP HTTP (usada en downloadUrl de screenshots).
+      # En este despliegue es el hostname de Cloudflare Access.
+      MRC_PUBLIC_URL: ${MRC_PUBLIC_URL:-https://mcp.hospitalmontelibano.me}
       # Cloudflare Access JWT (Managed OAuth) para clientes MCP de internet
       # (p. ej. Gemini Custom Apps). Defaults de este despliegue en
       # server/src/cf-access.ts; vacío desactiva la validación JWT.

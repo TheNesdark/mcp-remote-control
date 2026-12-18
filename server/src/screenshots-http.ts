@@ -11,6 +11,7 @@
  */
 import { extname, join, resolve, sep } from "node:path";
 import { sameSecret } from "@mrc/shared/secret";
+import type { AccessJwtValidator } from "./cf-access.ts";
 
 export const SCREENSHOT_HTTP_PREFIX = "/screenshots/";
 
@@ -23,19 +24,31 @@ const CONTENT_TYPES: Record<string, string> = {
   ".avi": "video/x-msvideo",
 };
 
-function authorized(req: Request, url: URL, token: string): boolean {
+async function authorized(req: Request, url: URL, token: string, cfAccess?: AccessJwtValidator): Promise<boolean> {
   const header = req.headers.get("authorization") ?? "";
-  if (header.startsWith("Bearer ") && sameSecret(header.slice("Bearer ".length), token)) return true;
+  const bearer = header.startsWith("Bearer ") ? header.slice("Bearer ".length) : "";
+  if (bearer !== "" && sameSecret(bearer, token)) return true;
   const query = url.searchParams.get("token");
-  return query !== null && sameSecret(query, token);
+  if (query !== null && sameSecret(query, token)) return true;
+  if (cfAccess) {
+    const jwtHeader = req.headers.get("cf-access-jwt-assertion") ?? "";
+    if (jwtHeader !== "" && (await cfAccess.validate(jwtHeader))) return true;
+    if (bearer !== "" && (await cfAccess.validate(bearer))) return true;
+  }
+  return false;
 }
 
-export async function handleScreenshotRequest(req: Request, dir: string, token: string): Promise<Response> {
+export async function handleScreenshotRequest(
+  req: Request,
+  dir: string,
+  token: string,
+  cfAccess?: AccessJwtValidator,
+): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return new Response("method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   }
   const url = new URL(req.url);
-  if (!authorized(req, url, token)) {
+  if (!(await authorized(req, url, token, cfAccess))) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 

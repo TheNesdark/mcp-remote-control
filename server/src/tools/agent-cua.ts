@@ -825,8 +825,9 @@ function registerAgentCuaScreenshot(
         // Keep the directory bounded: drop everything older than the newest N.
         scheduleScreenshotPrune(screenshotDir, 0);
         const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${basename(localPath)}`;
-        const remoteMode = (screenshotBaseUrl ?? "").length > 0;
-        const embed = remoteMode ? false : bytes.length <= SCREENSHOT_EMBED_MAX_BYTES;
+        // Always embed when small enough so MCP vision clients (e.g. Gemini)
+        // can see the image; also return a downloadUrl for human download.
+        const embed = bytes.length <= SCREENSHOT_EMBED_MAX_BYTES;
         const payload = {
           ok: true,
           agent: args.agent,
