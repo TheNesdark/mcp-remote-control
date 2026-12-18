@@ -238,6 +238,50 @@ a domain hosted in Cloudflare (free plan): `scripts/hermes-tunnel.sh` wraps
 and documents a systemd unit for the connector. Agents then always connect
 to `wss://<your-host>/agent`, no matter how often the server restarts.
 
+### Gemini Custom App via Cloudflare Access Managed OAuth
+
+`cloudflared` alone performs no OAuth — it terminates TLS and forwards to
+the origin. The OAuth authorization server is **Cloudflare Access with
+Managed OAuth** enabled on an Access application for the MCP hostname
+(this deployment: `mcp.hospitalmontelibano.me`, Access app type `mcp`,
+reusable email-OTP policy, AUD pinned by default in
+`server/src/cf-access.ts`). Tunnel ingress for that hostname points at the
+MCP HTTP face (`http://192.168.1.192:8788`; Dokploy publishes host port
+8788 for the hub application). Do **not** use Access service tokens for
+this: Gemini cannot send `CF-Access-Client-Id/Secret` headers.
+
+Flow for a Gemini Custom App (`Settings → Connected Apps → Add a custom
+app`, URL `https://mcp.hospitalmontelibano.me/mcp` — no manual Client
+ID/Secret needed, Gemini registers dynamically via DCR):
+
+1. Gemini calls `POST /mcp` unauthenticated → Access returns `401` with
+   `WWW-Authenticate: Bearer …, resource_metadata="https://<host>/.well-known/cloudflare-access-protected-resource/mcp"`.
+2. Gemini discovers the authorization server (team domain
+   `/.well-known/oauth-authorization-server`) and registers a client
+   (DCR; redirect URIs under `oauth-redirect.googleusercontent.com` are
+   allowlisted in the app's OAuth configuration).
+3. The user authorizes in the browser (email OTP / configured IdP) with
+   PKCE; Cloudflare issues an Access JWT (24 h by default here).
+4. Gemini retries with `Authorization: Bearer <JWT>` (Access also forwards
+   `Cf-Access-Jwt-Assertion`). The hub validates signature (team JWKS at
+   `/cdn-cgi/access/certs`), issuer, audience and expiry
+   (`server/src/cf-access.ts`, wired in `mcp-http.ts`/`service.ts`), then
+   serves tools exactly like the LAN Bearer-token path.
+
+Notes:
+
+- Prerequisite from Cloudflare: the OAuth client must support RFC 8707
+  resource indicators. Verified locally: unauthenticated `401` +
+  discovery documents, AS metadata (DCR endpoint, `S256`, refresh grant)
+  and a DCR registration with a Google-style redirect URI all succeed.
+  Confirm in Gemini Developer Mode (`gemini.google.com/devmode`) before
+  relying on it.
+- `MRC_CF_ACCESS_TEAM_DOMAIN` / `MRC_CF_ACCESS_AUD` override the pinned
+  defaults; setting either empty disables JWT auth (Bearer-only, LAN).
+- Only the MCP HTTP face needs this. `/screenshots/…` and `/stream/…` on
+  that face still require `MRC_TOKEN`; screenshot results are normally
+  embedded in the tool response, so Gemini does not fetch them.
+
 ## Self-update (OTA)
 
 `agent_restart` (MCP tool) relaunches the agent detached. With

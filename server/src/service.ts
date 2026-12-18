@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { AGENT_PATH, MAX_FRAME_BYTES } from "@mrc/shared";
 import { AuditLog } from "./audit.ts";
+import { createCfAccessValidator } from "./cf-access.ts";
 import { screenshotBaseUrl, streamBaseUrl, type ServerConfig } from "./config.ts";
 import { Hub, type WsData } from "./hub.ts";
 import { logger, setLogLevel } from "./log.ts";
@@ -252,6 +253,22 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
     if (config.usingDefaultToken) {
       logger.error("serving MCP over HTTP with the insecure development token; set a strong MRC_TOKEN");
     }
+    // Cloudflare Access JWT (Managed OAuth) for clients arriving through
+    // the public hostname — Gemini Custom Apps and similar. Disabled when
+    // either pin is empty; the shared LAN Bearer token always works.
+    const cfAccess =
+      config.cfAccessTeamDomain && config.cfAccessAud
+        ? createCfAccessValidator({
+            teamDomain: config.cfAccessTeamDomain,
+            aud: config.cfAccessAud,
+          })
+        : undefined;
+    if (cfAccess) {
+      logger.info("cloudflare access jwt auth enabled for mcp http", {
+        teamDomain: config.cfAccessTeamDomain,
+        aud: `${config.cfAccessAud.slice(0, 8)}…`,
+      });
+    }
     const handleMcp = createMcpHttpHandler(hub, {
       version,
       screenshotDir: config.screenshotDir,
@@ -260,6 +277,7 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
       streamBaseUrl: streamBaseUrl(config),
       audit,
       bearerToken: config.token,
+      ...(cfAccess ? { cfAccess } : {}),
     });
     closeMcpSessions = handleMcp.close;
     mcpServer = Bun.serve({

@@ -27,6 +27,11 @@ services:
       MRC_LOG_LEVEL: ${MRC_LOG_LEVEL:-info}
       # OBLIGATORIO en producción (si falta se usa el token inseguro "dev-token")
       MRC_TOKEN: ${MRC_TOKEN:?set MRC_TOKEN in the environment}
+      # Cloudflare Access JWT (Managed OAuth) para clientes MCP de internet
+      # (p. ej. Gemini Custom Apps). Defaults de este despliegue en
+      # server/src/cf-access.ts; vacío desactiva la validación JWT.
+      MRC_CF_ACCESS_TEAM_DOMAIN: ${MRC_CF_ACCESS_TEAM_DOMAIN:-hospitalmontelibano.cloudflareaccess.com}
+      MRC_CF_ACCESS_AUD: ${MRC_CF_ACCESS_AUD:-4abea2b122ae3d086a59e6b7a48a32764c7ac2ace7f1aea04f4cd5a37dcaaaf0}
       # Auto-update de agentes (opcional): publica la versión servida en /agent/latest.exe
       MRC_AGENT_LATEST_VERSION: ${MRC_AGENT_LATEST_VERSION:-}
       MRC_AGENT_BINARY_PATH: ${MRC_AGENT_BINARY_PATH:-}

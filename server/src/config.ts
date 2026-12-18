@@ -7,6 +7,10 @@ import {
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "@mrc/shared/version";
+import {
+  DEFAULT_CF_ACCESS_AUD,
+  DEFAULT_CF_ACCESS_TEAM_DOMAIN,
+} from "./cf-access.ts";
 import { DEFAULT_MAX_RETAINED_JOBS, DEFAULT_RETAINED_JOB_TTL_MS } from "./hub.ts";
 import type { LogLevel } from "./log.ts";
 
@@ -44,6 +48,14 @@ export interface ServerConfig {
   mcpHttpPort: number;
   /** Public base URL of the MCP HTTP face (MRC_PUBLIC_URL), e.g. http://192.168.1.192:8788. */
   publicUrl: string;
+  /**
+   * Cloudflare Access (Managed OAuth) pins for the public MCP hostname:
+   * team domain + Access application AUD. Either empty disables JWT auth
+   * on the MCP HTTP face (the shared Bearer token still works).
+   * (MRC_CF_ACCESS_TEAM_DOMAIN / MRC_CF_ACCESS_AUD; see cf-access.ts.)
+   */
+  cfAccessTeamDomain: string;
+  cfAccessAud: string;
   /** Auto-update: newest Pascal build announced in `welcome` (empty = off). */
   agentLatestVersion: string;
   /**
@@ -132,6 +144,16 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     retainedJobTtlMs: positiveInt(env.MRC_JOB_HISTORY_TTL_MS, "MRC_JOB_HISTORY_TTL_MS", DEFAULT_RETAINED_JOB_TTL_MS),
     mcpHttpPort: portOrZero(env.MRC_MCP_HTTP_PORT, "MRC_MCP_HTTP_PORT", 0),
     publicUrl: (env.MRC_PUBLIC_URL?.trim() ?? "").replace(/\/+$/, ""),
+    // Unset = this deployment's defaults (cf-access.ts); explicitly empty
+    // disables Cloudflare Access JWT auth (LAN-only deployments).
+    cfAccessTeamDomain:
+      env.MRC_CF_ACCESS_TEAM_DOMAIN === undefined
+        ? DEFAULT_CF_ACCESS_TEAM_DOMAIN
+        : env.MRC_CF_ACCESS_TEAM_DOMAIN.trim(),
+    cfAccessAud:
+      env.MRC_CF_ACCESS_AUD === undefined
+        ? DEFAULT_CF_ACCESS_AUD
+        : env.MRC_CF_ACCESS_AUD.trim(),
     // The version the hub announces comes from the repo (shared/version.ts):
     // it is the single source of truth for both the hub and the agent, and an
     // operator cannot pin an older one here.

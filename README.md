@@ -50,6 +50,11 @@ Full design and roadmap: [`PLAN.md`](./PLAN.md).
       over the tunnel; found+fixed AMSI-blocked screenshot (csc.exe fallback),
       single-session MCP HTTP (now one session per client), UNC-inherited cwd
       for cmd.exe spawns
+- [x] Cloudflare Access JWT auth on the MCP HTTP face (`cf-access.ts`):
+      Managed-OAuth clients (e.g. Gemini Custom Apps via
+      `mcp.hospitalmontelibano.me`) authenticate with the Access JWT while
+      LAN clients keep the `MRC_TOKEN` bearer — see "Gemini Custom App via
+      Cloudflare Access Managed OAuth" in `docs/OPERATIONS.md`
 - [x] F6 pulled forward: native TLS on both faces (`MRC_TLS_CERT/KEY`, agent
       `--tls-insecure`), OTA self-update (`agent_restart` + `updatePath` exe
       swap), GitHub Actions CI incl. a real `windows-latest` job, named

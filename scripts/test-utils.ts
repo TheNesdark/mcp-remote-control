@@ -15,6 +15,7 @@ const MRC_ENV_KEYS = [
   "MRC_NAME", "MRC_TAGS", "MRC_AUTO_UPDATE", "MRC_AGENT_LATEST_VERSION",
   "MRC_AGENT_PASCAL_PATH", "MRC_AGENT_PASCAL_BINARY_URL", "MRC_AGENT_PASCAL_BINARY_UNC",
   "MRC_AGENT_PASCAL_BINARY_SHA256",
+  "MRC_CF_ACCESS_TEAM_DOMAIN", "MRC_CF_ACCESS_AUD",
 ];
 
 /**
@@ -78,6 +79,10 @@ export function testServerConfig(token: string, overrides: Partial<ServerConfig>
     retainedJobTtlMs: 1_800_000,
     mcpHttpPort: 0,
     publicUrl: "",
+    // Tests stay hermetic: no real Cloudflare Access pins (loadConfig's
+    // deployment defaults would otherwise make services try JWKS fetches).
+    cfAccessTeamDomain: "",
+    cfAccessAud: "",
     agentLatestVersion: "",
     agentPascalBinaryPath: "",
     agentPascalBinaryUrl: "",

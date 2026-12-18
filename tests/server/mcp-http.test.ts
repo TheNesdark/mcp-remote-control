@@ -37,7 +37,7 @@ afterEach(async () => {
   service = null;
 });
 
-async function startHttp(): Promise<string> {
+async function startHttp(cfAccess?: { validate(token: string): Promise<boolean> }): Promise<string> {
   service = createService(testConfig());
   const agent = new FakeAgent({ url: `ws://127.0.0.1:${service.port}`, token: TOKEN, name: "H-01", onLog: () => {} });
   agents.push(agent);
@@ -48,6 +48,7 @@ async function startHttp(): Promise<string> {
     screenshotDir: "/tmp/mrc-test-screenshots",
     audit: service.audit,
     bearerToken: TOKEN,
+    ...(cfAccess ? { cfAccess } : {}),
   });
   httpServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
   return `http://127.0.0.1:${httpServer.port}/mcp`;
@@ -68,6 +69,43 @@ test("requests without a bearer token get 401", async () => {
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
   });
   expect(wrong.status).toBe(401);
+});
+
+test("a valid cloudflare access jwt authenticates (bearer or forwarded header)", async () => {
+  const url = await startHttp({ validate: async (token) => token === "good-access-jwt" });
+  const initialize = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "gemini-probe", version: "0" } },
+  });
+
+  // Managed-OAuth clients send the Access JWT as the bearer token.
+  const bearer = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", accept: "application/json, text/event-stream", authorization: "Bearer good-access-jwt" },
+    body: initialize,
+  });
+  expect(bearer.status).toBe(200);
+
+  // Browser-authenticated requests carry it in Cf-Access-Jwt-Assertion.
+  const forwarded = await fetch(url, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "cf-access-jwt-assertion": "good-access-jwt",
+    },
+    body: initialize,
+  });
+  expect(forwarded.status).toBe(200);
+
+  const rejected = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer bad-access-jwt" },
+    body: initialize,
+  });
+  expect(rejected.status).toBe(401);
 });
 
 test("mcp over http lists tools and runs them", async () => {

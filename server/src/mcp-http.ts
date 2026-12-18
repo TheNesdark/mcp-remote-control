@@ -7,6 +7,13 @@
  * The bearer is the shared server secret, so set a strong MRC_TOKEN and never
  * expose this port beyond the trusted LAN.
  *
+ * Exception (public hostname deployments): when a Cloudflare Access
+ * validator is configured, a valid Access JWT (Managed OAuth) is accepted
+ * instead — as the Bearer token or in the `Cf-Access-Jwt-Assertion` header
+ * Access forwards. The Bearer path stays for LAN clients (opencode); the
+ * JWT path is what lets internet MCP clients (Gemini Custom Apps) in
+ * through the edge without ever seeing the shared secret. See cf-access.ts.
+ *
  * One McpServer + transport is created *per session* (the SDK's multi-session
  * pattern): a client POSTs `initialize` without an `Mcp-Session-Id` header and
  * gets a fresh session; later requests carry the header and are routed to
@@ -17,6 +24,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { sameSecret } from "@mrc/shared/secret";
+import type { AccessJwtValidator } from "./cf-access.ts";
 import type { AuditLog } from "./audit.ts";
 import type { Hub } from "./hub.ts";
 import { registerTools } from "./tools/index.ts";
@@ -35,6 +43,8 @@ export interface McpHttpOptions {
   streamBaseUrl?: string;
   audit: AuditLog;
   bearerToken: string;
+  /** Optional Cloudflare Access JWT validator (Managed OAuth edge auth). */
+  cfAccess?: AccessJwtValidator;
 }
 
 interface McpSession {
@@ -53,7 +63,19 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
 
   const handler = (async (req: Request): Promise<Response> => {
     const auth = req.headers.get("authorization") ?? "";
-    if (!auth.startsWith("Bearer ") || !sameSecret(auth.slice("Bearer ".length), opts.bearerToken)) {
+    const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+    let authorized = bearer !== "" && sameSecret(bearer, opts.bearerToken);
+    if (!authorized && opts.cfAccess) {
+      // Managed-OAuth clients send the Access JWT as the bearer token;
+      // browser-authenticated requests carry it in Cf-Access-Jwt-Assertion.
+      const jwtHeader = req.headers.get("cf-access-jwt-assertion") ?? "";
+      if (jwtHeader !== "" && (await opts.cfAccess.validate(jwtHeader))) {
+        authorized = true;
+      } else if (bearer !== "" && (await opts.cfAccess.validate(bearer))) {
+        authorized = true;
+      }
+    }
+    if (!authorized) {
       return Response.json({ error: "unauthorized" }, { status: 401 });
     }
 
