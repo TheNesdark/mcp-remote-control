@@ -838,7 +838,8 @@ function registerAgentCuaScreenshot(
           sha256,
           embedded: embed,
           downloadPath,
-          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}` } : {}),
+          shareToken: token,
+          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}?t=${token}` } : {}),
         };
 
         const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];

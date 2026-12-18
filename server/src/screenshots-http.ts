@@ -29,9 +29,11 @@ const CONTENT_TYPES: Record<string, string> = {
 };
 
 /** Filenames generated with an embedded random token are unguessable URLs. */
-function hasPublicToken(name: string): boolean {
-  // shot-YYYY-MM-DD_HH-MM-SS-<base64url token>.<ext>
-  return /^shot-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[A-Za-z0-9_-]{20,}\.[a-z0-9]+$/.test(name);
+const PUBLIC_SHOT_RE = /^shot-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-([A-Za-z0-9_-]{20,})\.[a-z0-9]+$/;
+
+function publicTokenOf(name: string): string | null {
+  const m = PUBLIC_SHOT_RE.exec(name);
+  return m?.[1] ?? null;
 }
 
 async function authorized(req: Request, url: URL, token: string, cfAccess?: AccessJwtValidator): Promise<boolean> {
@@ -70,10 +72,13 @@ export async function handleScreenshotRequest(
   }
 
   // Public-share screenshots: the filename carries an unguessable random
-  // token, so knowing the URL is proof of access (lets Gemini/humans open
-  // the downloadUrl without Cloudflare Access). Other files still require
+  // token. The URL includes it as ?t=... (sent in the MCP tool result) so
+  // opening the link works without Cloudflare Access. Other files require
   // MRC_TOKEN or a valid Access JWT.
-  if (!hasPublicToken(name) && !(await authorized(req, url, token, cfAccess))) {
+  const fileToken = publicTokenOf(name);
+  const t = url.searchParams.get("t");
+  const tokenOk = fileToken !== null && t !== null && t === fileToken;
+  if (!tokenOk && !(await authorized(req, url, token, cfAccess))) {
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 

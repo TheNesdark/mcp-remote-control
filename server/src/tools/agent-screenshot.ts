@@ -139,7 +139,8 @@ export function registerAgentScreenshot(
           width: meta.width ?? null,
           height: meta.height ?? null,
           downloadPath,
-          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}` } : {}),
+          shareToken: token,
+          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}?t=${token}` } : {}),
           embedded: bytes.length <= SCREENSHOT_EMBED_MAX_BYTES,
         };
 
