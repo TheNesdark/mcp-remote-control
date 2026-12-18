@@ -8,6 +8,10 @@
  * Auth accepts the bearer header or `?token=` (convenient from a browser /
  * one-off curl). Only files sitting directly inside the screenshot directory
  * are served; separators and `..` are rejected.
+ *
+ * Files whose name contains an unguessable random token segment
+ * (`shot-<stamp>-<random>.<ext>`) are also served without auth so that a
+ * public downloadUrl works from Gemini/chat (the URL itself is the secret).
  */
 import { extname, join, resolve, sep } from "node:path";
 import { sameSecret } from "@mrc/shared/secret";
@@ -23,6 +27,12 @@ const CONTENT_TYPES: Record<string, string> = {
   ".mp4": "video/mp4",
   ".avi": "video/x-msvideo",
 };
+
+/** Filenames generated with an embedded random token are unguessable URLs. */
+function hasPublicToken(name: string): boolean {
+  // shot-YYYY-MM-DD_HH-MM-SS-<base64url token>.<ext>
+  return /^shot-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-[A-Za-z0-9_-]{20,}\.[a-z0-9]+$/.test(name);
+}
 
 async function authorized(req: Request, url: URL, token: string, cfAccess?: AccessJwtValidator): Promise<boolean> {
   const header = req.headers.get("authorization") ?? "";
@@ -48,9 +58,6 @@ export async function handleScreenshotRequest(
     return new Response("method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
   }
   const url = new URL(req.url);
-  if (!(await authorized(req, url, token, cfAccess))) {
-    return Response.json({ error: "unauthorized" }, { status: 401 });
-  }
 
   let name: string;
   try {
@@ -60,6 +67,14 @@ export async function handleScreenshotRequest(
   }
   if (!name || name.includes("/") || name.includes("\\") || name.includes("..")) {
     return new Response("bad request", { status: 400 });
+  }
+
+  // Public-share screenshots: the filename carries an unguessable random
+  // token, so knowing the URL is proof of access (lets Gemini/humans open
+  // the downloadUrl without Cloudflare Access). Other files still require
+  // MRC_TOKEN or a valid Access JWT.
+  if (!hasPublicToken(name) && !(await authorized(req, url, token, cfAccess))) {
+    return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 
   const root = resolve(dir);

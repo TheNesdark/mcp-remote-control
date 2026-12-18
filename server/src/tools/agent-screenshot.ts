@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { MAX_SCREENSHOT_BASE64_BYTES, SCREENSHOT_FORMATS } from "@mrc/shared";
@@ -116,12 +116,15 @@ export function registerAgentScreenshot(
         const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
 
         // Persist on the server so remote MCP clients (Gemini over the
-        // public hostname) can fetch the image by URL. The /screenshots
-        // endpoint accepts the same Access JWT / MRC_TOKEN as /mcp.
+        // public hostname) can fetch the image by URL. The filename embeds
+        // a random token so the URL is unguessable (safe to open without
+        // Cloudflare Access login); the handler also accepts Access JWT /
+        // MRC_TOKEN for authenticated clients.
         await mkdir(screenshotDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+        const token = randomBytes(18).toString("base64url");
         const ext = format === "jpeg" ? ".jpg" : ".png";
-        const localPath = join(screenshotDir, `shot-${stamp}${ext}`);
+        const localPath = join(screenshotDir, `shot-${stamp}-${token}${ext}`);
         await writeFile(localPath, bytes);
         scheduleScreenshotPrune(screenshotDir, screenshotKeep);
         const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${basename(localPath)}`;

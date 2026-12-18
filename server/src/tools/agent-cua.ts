@@ -10,7 +10,7 @@
  * gate again (defense in depth, it refuses runs without confirm=true).
  */
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { SCREENSHOT_EMBED_MAX_BYTES } from "./agent-screenshot.ts";
@@ -811,7 +811,8 @@ function registerAgentCuaScreenshot(
 
         await mkdir(screenshotDir, { recursive: true });
         const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
-        const localPath = join(screenshotDir, `cua-${stamp}.png`);
+        const token = randomBytes(18).toString("base64url");
+        const localPath = join(screenshotDir, `shot-${stamp}-${token}.png`);
         let bytes: Buffer;
         try {
           const transfer = await downloadFile(hub, args.agent, remotePath, localPath, { timeoutMs: args.timeoutMs });
