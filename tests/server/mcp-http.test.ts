@@ -179,6 +179,39 @@ test("unknown session ids are 404, missing session ids on non-POST are 400", asy
   expect(missing.status).toBe(400);
 });
 
+test("stale or blank session headers do not block initialize", async () => {
+  const url = await startHttp();
+  const initialize = JSON.stringify({
+    jsonrpc: "2.0",
+    id: 1,
+    method: "initialize",
+    params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "gemini-probe", version: "0" } },
+  });
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    "content-type": "application/json",
+    accept: "application/json, text/event-stream",
+  };
+
+  const stale = await fetch(url, {
+    method: "POST",
+    headers: { ...headers, "mcp-session-id": "stale-session-from-before-restart" },
+    body: initialize,
+  });
+  expect(stale.status).toBe(200);
+  expect(stale.headers.get("mcp-session-id")).toBeTruthy();
+  await stale.body?.cancel();
+
+  const blank = await fetch(url, {
+    method: "POST",
+    headers: { ...headers, "mcp-session-id": "   " },
+    body: initialize,
+  });
+  expect(blank.status).toBe(200);
+  expect(blank.headers.get("mcp-session-id")).toBeTruthy();
+  await blank.body?.cancel();
+});
+
 test("mcp http is disabled by default in the service", () => {
   service = createService(testConfig());
   expect(service.mcpHttpPort).toBe(0);

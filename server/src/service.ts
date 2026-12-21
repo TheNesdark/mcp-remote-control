@@ -301,11 +301,15 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
         if (url.pathname.startsWith(STREAM_HTTP_PREFIX)) {
           return handleStreamRequest(req, { hub, streams, token: config.token });
         }
-        if (
-          url.pathname === MCP_HTTP_PATH &&
-          (req.method === "POST" || req.method === "GET" || req.method === "DELETE")
-        ) {
-          return handleMcp(req);
+        if (url.pathname === MCP_HTTP_PATH) {
+          if (req.method === "POST" || req.method === "GET" || req.method === "DELETE") {
+            return handleMcp(req);
+          }
+          logger.warn("mcp http unsupported method", {
+            method: req.method,
+            userAgent: (req.headers.get("user-agent") ?? "").slice(0, 120),
+          });
+          return new Response("not found", { status: 404 });
         }
         return new Response("not found", { status: 404 });
       },

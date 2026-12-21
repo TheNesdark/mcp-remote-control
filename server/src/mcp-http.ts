@@ -68,6 +68,7 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
     const auth = req.headers.get("authorization") ?? "";
     const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
     let authorized = bearer !== "" && sameSecret(bearer, opts.bearerToken);
+    let authKind: "shared" | "access" | "none" = authorized ? "shared" : "none";
     let accessEmail: string | undefined;
     if (!authorized && opts.cfAccess) {
       // Managed-OAuth clients send an opaque token as the bearer; Cloudflare
@@ -81,6 +82,7 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
         const result = await opts.cfAccess.validateDetailed(candidate.token);
         if (result.ok) {
           authorized = true;
+          authKind = "access";
           accessEmail = result.claims?.email;
           break;
         }
@@ -99,25 +101,71 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
         });
       }
     }
+
+    const rawSessionId = req.headers.get(SESSION_HEADER);
+    const sessionId = rawSessionId !== null && rawSessionId.trim() !== "" ? rawSessionId : null;
+    const sessionHeader =
+      rawSessionId === null ? "none" : sessionId === null ? "empty" : "present";
+    const userAgent = (req.headers.get("user-agent") ?? "").slice(0, 120);
+    const logRequest = (res: Response, extra: Record<string, unknown> = {}): Response => {
+      logger.info("mcp http request", {
+        method: req.method,
+        auth: authKind,
+        ...(accessEmail ? { email: accessEmail } : {}),
+        sessionHeader,
+        status: res.status,
+        ...(userAgent ? { userAgent } : {}),
+        ...extra,
+      });
+      return res;
+    };
+
     if (!authorized) {
-      return Response.json({ error: "unauthorized" }, { status: 401 });
+      return logRequest(Response.json({ error: "unauthorized" }, { status: 401 }));
     }
 
-    const sessionId = req.headers.get(SESSION_HEADER);
     if (accessEmail !== undefined && sessionId === null) {
       logger.info("mcp http access jwt accepted", { email: accessEmail });
     }
     if (sessionId !== null) {
       const session = sessions.get(sessionId);
-      if (!session) return Response.json({ error: "not found" }, { status: 404 });
-      return session.transport.handleRequest(req);
+      if (session) {
+        return logRequest(await session.transport.handleRequest(req), { session: "known" });
+      }
+      // A stale Mcp-Session-Id can survive a hub restart or a client reconnect.
+      // Let an initialize request replace it instead of failing the whole flow
+      // with 404; any other request still gets the spec's unknown-session 404.
+      let isInitialize = false;
+      if (req.method === "POST") {
+        try {
+          const parsed = JSON.parse(await req.clone().text()) as unknown;
+          const messages = Array.isArray(parsed) ? parsed : [parsed];
+          isInitialize = messages.some(
+            (message) =>
+              typeof message === "object" &&
+              message !== null &&
+              (message as { method?: unknown }).method === "initialize",
+          );
+        } catch {
+          // Invalid JSON; let the transport answer below.
+        }
+      }
+      if (!isInitialize) {
+        return logRequest(Response.json({ error: "not found" }, { status: 404 }), { session: "unknown" });
+      }
+      logger.info("mcp http stale session ignored on initialize", {
+        auth: authKind,
+        ...(accessEmail ? { email: accessEmail } : {}),
+        sessionHeader,
+        length: rawSessionId?.length ?? 0,
+      });
     }
 
     // No session id: only `initialize` (a POST) may create one.
     if (req.method !== "POST") {
-      return Response.json(
-        { error: "missing or invalid mcp-session-id header" },
-        { status: 400 },
+      return logRequest(
+        Response.json({ error: "missing or invalid mcp-session-id header" }, { status: 400 }),
+        { session: sessionId === null ? "missing" : "unknown" },
       );
     }
 
@@ -145,7 +193,9 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
       if (transport.sessionId) sessions.delete(transport.sessionId);
     };
     await mcp.connect(transport);
-    return transport.handleRequest(req);
+    return logRequest(await transport.handleRequest(req), {
+      session: sessionId === null ? "new" : "replaced",
+    });
   }) as McpHttpHandler;
 
   handler.close = () => {
