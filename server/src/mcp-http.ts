@@ -39,6 +39,8 @@ export interface McpHttpOptions {
   screenshotKeep?: number;
   /** Base URL clients use to fetch saved screenshots (empty = relative only). */
   screenshotBaseUrl?: string;
+  /** Lifetime in seconds of signed public screenshot URLs (default 1 hour). */
+  screenshotUrlTtlSec?: number;
   /** Base URL clients use to view live streams (empty = relative only). */
   streamBaseUrl?: string;
   audit: AuditLog;
@@ -99,6 +101,8 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
       screenshotDir: opts.screenshotDir,
       screenshotKeep: opts.screenshotKeep,
       screenshotBaseUrl: opts.screenshotBaseUrl,
+      screenshotUrlTtlSec: opts.screenshotUrlTtlSec,
+      screenshotSigningKey: opts.bearerToken,
       streamBaseUrl: opts.streamBaseUrl,
       audit: opts.audit,
     });

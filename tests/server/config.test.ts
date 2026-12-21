@@ -17,7 +17,10 @@ test("paths derive from MRC_DATA_DIR", () => {
   expect(config.auditPath).toBe("/app/server/data/audit.jsonl");
   expect(config.screenshotDir).toBe("/app/server/data/screenshots");
   expect(config.screenshotKeep).toBe(0);
+  expect(config.screenshotUrlTtlSec).toBe(3600);
   expect(loadConfig({ MRC_SCREENSHOT_KEEP: "50" }).screenshotKeep).toBe(50);
+  expect(loadConfig({ MRC_SCREENSHOT_URL_TTL_SEC: "120" }).screenshotUrlTtlSec).toBe(120);
+  expect(() => loadConfig({ MRC_SCREENSHOT_URL_TTL_SEC: "0" })).toThrow("MRC_SCREENSHOT_URL_TTL_SEC");
 });
 
 test("the OTA version comes from the build, not from the environment", () => {

@@ -3,7 +3,11 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, screenshotBaseUrl, streamBaseUrl } from "../../server/src/config.ts";
-import { handleScreenshotRequest, SCREENSHOT_HTTP_PREFIX } from "../../server/src/screenshots-http.ts";
+import {
+  createScreenshotShareUrl,
+  handleScreenshotRequest,
+  SCREENSHOT_HTTP_PREFIX,
+} from "../../server/src/screenshots-http.ts";
 
 const TOKEN = "test-token-123";
 const IMAGE = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3]);
@@ -52,8 +56,72 @@ test("rejects a missing or wrong token", async () => {
   expect(wrong.status).toBe(401);
 });
 
-test("rejects path traversal and encoded separators", async () => {
-  const dir = await setup();
+const SHOT_TOKEN = "A".repeat(24);
+const SHOT_NAME = `shot-2026-12-21_00-00-00-${SHOT_TOKEN}.png`;
+const SHARE_NOW = Date.UTC(2026, 11, 21, 12, 0, 0);
+
+async function setupShared(): Promise<{ dir: string; shareUrl: string; expiresAt: string }> {
+  const dir = mkdtempSync(join(tmpdir(), "mrc-shots-share-"));
+  await Bun.write(join(dir, SHOT_NAME), IMAGE);
+  const { url: shareUrl, expiresAt } = createScreenshotShareUrl({
+    baseUrl: "http://192.168.1.192:8788",
+    fileName: SHOT_NAME,
+    shareToken: SHOT_TOKEN,
+    signingKey: TOKEN,
+    ttlSec: 60,
+    nowMs: SHARE_NOW,
+  });
+  return { dir, shareUrl, expiresAt };
+}
+
+test("serves a signed public screenshot link until it expires", async () => {
+  const { dir, shareUrl, expiresAt } = await setupShared();
+  expect(expiresAt).toBe(new Date(SHARE_NOW + 60_000).toISOString());
+  expect(shareUrl).toContain("?t=");
+  expect(shareUrl).toContain("&exp=");
+  expect(shareUrl).toContain("&sig=");
+
+  const res = await handleScreenshotRequest(new Request(shareUrl), dir, TOKEN, undefined, SHARE_NOW + 59_000);
+  expect(res.status).toBe(200);
+  expect(new Uint8Array(await res.arrayBuffer())).toEqual(IMAGE);
+});
+
+test("rejects an expired public screenshot link with 403 unless authenticated", async () => {
+  const { dir, shareUrl } = await setupShared();
+  const afterExpiry = SHARE_NOW + 60_000;
+  const expired = await handleScreenshotRequest(new Request(shareUrl), dir, TOKEN, undefined, afterExpiry);
+  expect(expired.status).toBe(403);
+  expect(await expired.json()).toEqual({ error: "screenshot link expired" });
+
+  const authed = await handleScreenshotRequest(
+    new Request(shareUrl, { headers: { authorization: `Bearer ${TOKEN}` } }),
+    dir,
+    TOKEN,
+    undefined,
+    afterExpiry,
+  );
+  expect(authed.status).toBe(200);
+});
+
+test("rejects tampered, mismatched or legacy public screenshot links", async () => {
+  const { dir, shareUrl } = await setupShared();
+  const tamperedExp = new URL(shareUrl);
+  tamperedExp.searchParams.set("exp", String(Number(tamperedExp.searchParams.get("exp")) + 3600));
+  expect((await handleScreenshotRequest(new Request(tamperedExp.toString()), dir, TOKEN, undefined, SHARE_NOW)).status).toBe(401);
+
+  const tamperedSig = new URL(shareUrl);
+  tamperedSig.searchParams.set("sig", "x".repeat(43));
+  expect((await handleScreenshotRequest(new Request(tamperedSig.toString()), dir, TOKEN, undefined, SHARE_NOW)).status).toBe(401);
+
+  const wrongShareToken = new URL(shareUrl);
+  wrongShareToken.searchParams.set("t", "B".repeat(24));
+  expect((await handleScreenshotRequest(new Request(wrongShareToken.toString()), dir, TOKEN, undefined, SHARE_NOW)).status).toBe(401);
+
+  const legacy = `${url(`${SCREENSHOT_HTTP_PREFIX}${SHOT_NAME}`)}?t=${SHOT_TOKEN}`;
+  expect((await handleScreenshotRequest(new Request(legacy), dir, TOKEN, undefined, SHARE_NOW)).status).toBe(401);
+});
+
+test("rejects path traversal and encoded separators", async () => {  const dir = await setup();
   for (const name of ["%2e%2e%2fsecret.png", "sub%2fshot.png", "..%5Csecret.png"]) {
     const res = await handleScreenshotRequest(new Request(url(`${SCREENSHOT_HTTP_PREFIX}${name}`), {
       headers: { authorization: `Bearer ${TOKEN}` },

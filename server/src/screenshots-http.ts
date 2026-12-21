@@ -11,13 +11,19 @@
  *
  * Files whose name contains an unguessable random token segment
  * (`shot-<stamp>-<random>.<ext>`) are also served without auth so that a
- * public downloadUrl works from Gemini/chat (the URL itself is the secret).
+ * public downloadUrl works from Gemini/chat. The link additionally carries
+ * an expiry and an HMAC signature (`exp` + `sig`, keyed with MRC_TOKEN), so
+ * a leaked URL stops working after `MRC_SCREENSHOT_URL_TTL_SEC` seconds.
  */
+import { createHmac } from "node:crypto";
 import { extname, join, resolve, sep } from "node:path";
 import { sameSecret } from "@mrc/shared/secret";
 import type { AccessJwtValidator } from "./cf-access.ts";
 
 export const SCREENSHOT_HTTP_PREFIX = "/screenshots/";
+
+/** Default lifetime of a signed public screenshot link (1 hour). */
+export const DEFAULT_SCREENSHOT_URL_TTL_SEC = 3600;
 
 const CONTENT_TYPES: Record<string, string> = {
   ".png": "image/png",
@@ -34,6 +40,59 @@ const PUBLIC_SHOT_RE = /^shot-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-([A-Za-z0-9_-]
 function publicTokenOf(name: string): string | null {
   const m = PUBLIC_SHOT_RE.exec(name);
   return m?.[1] ?? null;
+}
+
+function shareSignature(name: string, expiresAtSec: number, signingKey: string): string {
+  return createHmac("sha256", signingKey).update(`${name}\n${expiresAtSec}`).digest("base64url");
+}
+
+export interface ScreenshotShareUrlOptions {
+  /** Base URL of the MCP HTTP face (no trailing slash), e.g. https://mcp.example. */
+  baseUrl: string;
+  /** basename(localPath), e.g. shot-2026-12-21_00-00-00-<token>.png. */
+  fileName: string;
+  /** Random token embedded in the file name. */
+  shareToken: string;
+  /** HMAC key; the server uses MRC_TOKEN so rotating it revokes old links. */
+  signingKey: string;
+  /** Link lifetime in seconds. */
+  ttlSec: number;
+  /** Injectable clock for tests. */
+  nowMs?: number;
+}
+
+/**
+ * Build a public, expiring screenshot URL: `?t=<shareToken>&exp=<unix>&sig=<hmac>`.
+ * The handler verifies all three before serving without auth.
+ */
+export function createScreenshotShareUrl(opts: ScreenshotShareUrlOptions): { url: string; expiresAt: string } {
+  const nowMs = opts.nowMs ?? Date.now();
+  const ttlSec = Math.max(1, Math.floor(opts.ttlSec));
+  const expiresAtSec = Math.floor(nowMs / 1000) + ttlSec;
+  const sig = shareSignature(opts.fileName, expiresAtSec, opts.signingKey);
+  const url =
+    `${opts.baseUrl}${SCREENSHOT_HTTP_PREFIX}${encodeURIComponent(opts.fileName)}` +
+    `?t=${encodeURIComponent(opts.shareToken)}&exp=${expiresAtSec}&sig=${encodeURIComponent(sig)}`;
+  return { url, expiresAt: new Date(expiresAtSec * 1000).toISOString() };
+}
+
+function publicShareStatus(
+  url: URL,
+  name: string,
+  fileToken: string | null,
+  signingKey: string,
+  nowMs: number,
+): "ok" | "expired" | "invalid" {
+  if (fileToken === null) return "invalid";
+  const t = url.searchParams.get("t");
+  if (t === null || !sameSecret(t, fileToken)) return "invalid";
+  const expRaw = url.searchParams.get("exp");
+  const sig = url.searchParams.get("sig");
+  if (expRaw === null || sig === null || !/^\d+$/.test(expRaw)) return "invalid";
+  const expiresAtSec = Number(expRaw);
+  if (!Number.isSafeInteger(expiresAtSec)) return "invalid";
+  if (!sameSecret(sig, shareSignature(name, expiresAtSec, signingKey))) return "invalid";
+  return expiresAtSec * 1000 <= nowMs ? "expired" : "ok";
 }
 
 async function authorized(req: Request, url: URL, token: string, cfAccess?: AccessJwtValidator): Promise<boolean> {
@@ -55,6 +114,7 @@ export async function handleScreenshotRequest(
   dir: string,
   token: string,
   cfAccess?: AccessJwtValidator,
+  nowMs = Date.now(),
 ): Promise<Response> {
   if (req.method !== "GET" && req.method !== "HEAD") {
     return new Response("method not allowed", { status: 405, headers: { allow: "GET, HEAD" } });
@@ -72,13 +132,12 @@ export async function handleScreenshotRequest(
   }
 
   // Public-share screenshots: the filename carries an unguessable random
-  // token. The URL includes it as ?t=... (sent in the MCP tool result) so
-  // opening the link works without Cloudflare Access. Other files require
-  // MRC_TOKEN or a valid Access JWT.
-  const fileToken = publicTokenOf(name);
-  const t = url.searchParams.get("t");
-  const tokenOk = fileToken !== null && t !== null && t === fileToken;
-  if (!tokenOk && !(await authorized(req, url, token, cfAccess))) {
+  // token and the URL must also carry a matching `exp` + HMAC `sig` (both
+  // emitted in downloadUrl). The link stops working once it expires; files
+  // can still be fetched with MRC_TOKEN or a valid Access JWT.
+  const share = publicShareStatus(url, name, publicTokenOf(name), token, nowMs);
+  if (share !== "ok" && !(await authorized(req, url, token, cfAccess))) {
+    if (share === "expired") return Response.json({ error: "screenshot link expired" }, { status: 403 });
     return Response.json({ error: "unauthorized" }, { status: 401 });
   }
 

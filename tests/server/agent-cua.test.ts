@@ -218,6 +218,8 @@ async function start(): Promise<Harness> {
   const handler = createMcpHttpHandler(service.hub, {
     version: "test",
     screenshotDir,
+    screenshotBaseUrl: "https://mcp.example.test",
+    screenshotUrlTtlSec: 900,
     audit: service.audit,
     bearerToken: TOKEN,
   });
@@ -333,6 +335,12 @@ test("agent_cua_screenshot pulls the remote PNG into the screenshot dir", async 
   expect(result.data.localPath.startsWith(started.screenshotDir)).toBe(true);
   expect(existsSync(result.data.localPath)).toBe(true);
   expect(result.data.downloadPath).toContain("/screenshots/");
+  const shareUrl = new URL(result.data.downloadUrl);
+  expect(shareUrl.origin).toBe("https://mcp.example.test");
+  expect(shareUrl.searchParams.get("t")).toBe(result.data.shareToken);
+  expect(Number(shareUrl.searchParams.get("exp"))).toBeGreaterThan(Math.floor(Date.now() / 1000));
+  expect(shareUrl.searchParams.get("sig")).toBeTruthy();
+  expect(Number.isNaN(Date.parse(result.data.downloadUrlExpiresAt))).toBe(false);
   const jobsReported = started.jobs.filter((job) => job.jobType === "cua");
   expect(jobsReported).toHaveLength(1);
   expect(jobsReported[0]).toMatchObject({ params: { tool: "screenshot" } });

@@ -82,6 +82,7 @@ Tuning knobs (leave unset unless you have a reason):
 | `MRC_AUDIT_PATH` | `<data>/audit.jsonl` | Override the audit trail path. |
 | `MRC_SCREENSHOT_DIR` | `<data>/screenshots` | Override where `agent_screenshot` saves images. |
 | `MRC_SCREENSHOT_KEEP` | `200` | Newest screenshots to keep on disk; older ones are pruned after each capture and at boot (0 = keep everything). |
+| `MRC_SCREENSHOT_URL_TTL_SEC` | `3600` | Lifetime in seconds of signed public `downloadUrl` links (`exp` + HMAC `sig`); expired links return 403. |
 | `MRC_TLS_CERT` / `MRC_TLS_KEY` | _(off)_ | PEM pair: both faces serve `wss://` + `https://`. |
 
 Auto-update (OTA) — no variable needed when the image ships the build:
@@ -429,6 +430,9 @@ curl -fL -H "Authorization: Bearer $MRC_TOKEN" \
 `GET /screenshots/<file>` is served on the **MCP HTTP port** and accepts the
 bearer header or `?token=<MRC_TOKEN>`; only files directly inside
 `MRC_SCREENSHOT_DIR` are served. Set `MRC_PUBLIC_URL` (e.g.
-`http://192.168.1.192:8788`) so `agent_screenshot` returns a full `downloadUrl`.
+`http://192.168.1.192:8788`) so `agent_screenshot` returns a full
+`downloadUrl`. Public `shot-*` links include a random share token plus an
+expiry and HMAC signature (`?t=…&exp=…&sig=…`) and return 403 once
+`MRC_SCREENSHOT_URL_TTL_SEC` elapses.
 
    - `agent_ps` (kill) refuses to kill the agent process itself.

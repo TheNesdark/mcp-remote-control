@@ -6,7 +6,7 @@ import { MAX_SCREENSHOT_BASE64_BYTES, SCREENSHOT_FORMATS } from "@mrc/shared";
 import { z } from "zod";
 import { auditToolCall, type AuditLog } from "../audit.ts";
 import type { Hub, JobOutcome } from "../hub.ts";
-import { SCREENSHOT_HTTP_PREFIX } from "../screenshots-http.ts";
+import { createScreenshotShareUrl, DEFAULT_SCREENSHOT_URL_TTL_SEC, SCREENSHOT_HTTP_PREFIX } from "../screenshots-http.ts";
 import { scheduleScreenshotPrune } from "../screenshots-retention.ts";
 import { downloadFile } from "../transfers.ts";
 import { toolError } from "./util.ts";
@@ -48,6 +48,8 @@ export function registerAgentScreenshot(
   audit: AuditLog,
   screenshotBaseUrl = "",
   screenshotKeep = 0,
+  screenshotSigningKey = "",
+  screenshotUrlTtlSec = DEFAULT_SCREENSHOT_URL_TTL_SEC,
 ): void {
   server.registerTool(
     "agent_screenshot",
@@ -127,7 +129,17 @@ export function registerAgentScreenshot(
         const localPath = join(screenshotDir, `shot-${stamp}-${token}${ext}`);
         await writeFile(localPath, bytes);
         scheduleScreenshotPrune(screenshotDir, screenshotKeep);
-        const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${basename(localPath)}`;
+        const fileName = basename(localPath);
+        const share = screenshotBaseUrl && screenshotSigningKey
+          ? createScreenshotShareUrl({
+              baseUrl: screenshotBaseUrl,
+              fileName,
+              shareToken: token,
+              signingKey: screenshotSigningKey,
+              ttlSec: screenshotUrlTtlSec,
+            })
+          : null;
+        const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${fileName}`;
 
         const payload: Record<string, unknown> = {
           ok: true,
@@ -140,7 +152,7 @@ export function registerAgentScreenshot(
           height: meta.height ?? null,
           downloadPath,
           shareToken: token,
-          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}?t=${token}` } : {}),
+          ...(share ? { downloadUrl: share.url, downloadUrlExpiresAt: share.expiresAt } : {}),
           embedded: bytes.length <= SCREENSHOT_EMBED_MAX_BYTES,
         };
 

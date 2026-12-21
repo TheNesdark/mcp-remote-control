@@ -14,6 +14,7 @@ import {
 } from "./cf-access.ts";
 import { DEFAULT_MAX_RETAINED_JOBS, DEFAULT_RETAINED_JOB_TTL_MS } from "./hub.ts";
 import type { LogLevel } from "./log.ts";
+import { DEFAULT_SCREENSHOT_URL_TTL_SEC } from "./screenshots-http.ts";
 
 export interface ServerConfig {
   host: string;
@@ -29,6 +30,8 @@ export interface ServerConfig {
   screenshotDir: string;
   /** Newest screenshots to keep on disk (MRC_SCREENSHOT_KEEP, 0 = keep everything). */
   screenshotKeep: number;
+  /** Lifetime of signed public screenshot URLs in seconds (MRC_SCREENSHOT_URL_TTL_SEC, default 3600). */
+  screenshotUrlTtlSec: number;
   /** Directory holding mcp.db and audit.jsonl (MRC_DATA_DIR). */
   dataDir: string;
   /** SQLite registry path (MRC_DB_PATH, default <dataDir>/mcp.db). */
@@ -145,6 +148,11 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     screenshotKeep: env.MRC_SCREENSHOT_KEEP === undefined
       ? 0
       : positiveInt(env.MRC_SCREENSHOT_KEEP, "MRC_SCREENSHOT_KEEP", 0),
+    screenshotUrlTtlSec: positiveInt(
+      env.MRC_SCREENSHOT_URL_TTL_SEC,
+      "MRC_SCREENSHOT_URL_TTL_SEC",
+      DEFAULT_SCREENSHOT_URL_TTL_SEC,
+    ),
     dataDir,
     dbPath: env.MRC_DB_PATH?.trim() || join(dataDir, "mcp.db"),
     auditPath: env.MRC_AUDIT_PATH?.trim() || join(dataDir, "audit.jsonl"),

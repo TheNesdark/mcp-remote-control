@@ -114,8 +114,12 @@ Everything lives under one directory, `MRC_DATA_DIR` (default `server/data/`,
 - `audit.jsonl` — audit trail
 - `screenshots/` — images received by `agent_screenshot` (streamed by the agent
   and saved on this host). Served read-only to MCP clients at
-  `GET /screenshots/<file>` on the MCP HTTP port (Bearer `MRC_TOKEN` or
-  `?token=`), so a client on another machine can `curl` them.
+  `GET /screenshots/<file>` on the MCP HTTP port (Bearer `MRC_TOKEN`,
+  `?token=`, or a Cloudflare Access JWT), so a client on another machine can
+  `curl` them. Public `downloadUrl` links additionally need `?t=<shareToken>`
+  plus `exp` and `sig` (HMAC-SHA256 with `MRC_TOKEN`) and stop working after
+  `MRC_SCREENSHOT_URL_TTL_SEC` seconds (default 3600); expired links return
+  403 while authenticated downloads still work.
 
 `MRC_DB_PATH`, `MRC_AUDIT_PATH` and `MRC_SCREENSHOT_DIR` can override each path
 individually, but they are unnecessary: moving `MRC_DATA_DIR` moves all three.
@@ -292,8 +296,11 @@ Notes:
   works).
 - `/screenshots/…` also accepts the same Access JWT (or `MRC_TOKEN`), so a
   screenshot `downloadUrl` on `https://mcp.hospitalmontelibano.me` works
-  for a browser session authenticated by Access. The tool also embeds the
-  image in the MCP result so vision clients (Gemini) can see it directly.
+  for a browser session authenticated by Access. Public links under
+  `/screenshots/` carry `t`, `exp` and `sig` and are rejected with `403`
+  after their TTL (`MRC_SCREENSHOT_URL_TTL_SEC`, default 3600 s). The tool
+  also embeds the image in the MCP result so vision clients (Gemini) can
+  see it directly.
 
 ## Self-update (OTA)
 

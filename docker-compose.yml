@@ -30,6 +30,8 @@ services:
       # URL pública del face MCP HTTP (usada en downloadUrl de screenshots).
       # En este despliegue es el hostname de Cloudflare Access.
       MRC_PUBLIC_URL: ${MRC_PUBLIC_URL:-https://mcp.hospitalmontelibano.me}
+      # TTL (segundos) de los enlaces públicos firmados de screenshots (default 3600).
+      MRC_SCREENSHOT_URL_TTL_SEC: ${MRC_SCREENSHOT_URL_TTL_SEC:-3600}
       # Cloudflare Access JWT (Managed OAuth) para clientes MCP de internet
       # (p. ej. Gemini Custom Apps). Defaults de este despliegue en
       # server/src/cf-access.ts; vacío desactiva la validación JWT.

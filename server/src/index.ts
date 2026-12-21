@@ -59,6 +59,8 @@ if (!noStdio) {
     screenshotDir: config.screenshotDir,
     screenshotKeep: config.screenshotKeep,
     screenshotBaseUrl: screenshotBaseUrl(config),
+    screenshotUrlTtlSec: config.screenshotUrlTtlSec,
+    screenshotSigningKey: config.token,
     streamBaseUrl: streamBaseUrl(config),
     audit: service.audit,
   });

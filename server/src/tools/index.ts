@@ -24,6 +24,7 @@ import { registerAgentCuaTools } from "./agent-cua.ts";
 import { registerAgentServices } from "./agent-services.ts";
 import { registerAgentNative } from "./agent-native.ts";
 import { registerAgentsList } from "./agents-list.ts";
+import { DEFAULT_SCREENSHOT_URL_TTL_SEC } from "../screenshots-http.ts";
 
 export interface ToolsOptions {
   /** Where agent_screenshot saves pulled images. */
@@ -32,6 +33,10 @@ export interface ToolsOptions {
   screenshotKeep?: number;
   /** Base URL clients use to fetch those images (empty = relative path only). */
   screenshotBaseUrl?: string;
+  /** Lifetime in seconds of signed public screenshot URLs (default 1 hour). */
+  screenshotUrlTtlSec?: number;
+  /** HMAC secret for those URLs (the server passes its MRC_TOKEN). */
+  screenshotSigningKey?: string;
   /** Base URL clients use to view live streams (empty = relative path only). */
   streamBaseUrl?: string;
   /** Audit trail every tool call is recorded in. */
@@ -47,7 +52,17 @@ export interface ToolsOptions {
  * the original per-operation names.
  */
 export function registerTools(server: McpServer, hub: Hub, options: ToolsOptions): void {
-  const { audit, screenshotDir, screenshotKeep, screenshotBaseUrl, streamBaseUrl } = options;
+  const {
+    audit,
+    screenshotDir,
+    screenshotKeep,
+    screenshotBaseUrl,
+    screenshotUrlTtlSec,
+    screenshotSigningKey,
+    streamBaseUrl,
+  } = options;
+  const ttlSec = screenshotUrlTtlSec ?? DEFAULT_SCREENSHOT_URL_TTL_SEC;
+  const signingKey = screenshotSigningKey ?? "";
   registerAgentsList(server, hub, audit);
   registerAgentExec(server, hub, audit);
   registerAgentJobs(server, hub, audit);
@@ -57,9 +72,14 @@ export function registerTools(server: McpServer, hub: Hub, options: ToolsOptions
   registerAgentSettings(server, hub, audit);
   registerAgentPs(server, hub, audit);
   registerAgentRestart(server, hub, audit);
-  registerAgentScreenshot(server, hub, screenshotDir, audit, screenshotBaseUrl ?? "", screenshotKeep ?? 0);
+  registerAgentScreenshot(server, hub, screenshotDir, audit, screenshotBaseUrl ?? "", screenshotKeep ?? 0, signingKey, ttlSec);
   registerAgentStream(server, hub, audit, streamBaseUrl ?? screenshotBaseUrl ?? "");
-  registerAgentCuaTools(server, hub, audit, { screenshotDir, screenshotBaseUrl: screenshotBaseUrl ?? "" });
+  registerAgentCuaTools(server, hub, audit, {
+    screenshotDir,
+    screenshotBaseUrl: screenshotBaseUrl ?? "",
+    screenshotSigningKey: signingKey,
+    screenshotUrlTtlSec: ttlSec,
+  });
   registerAgentServices(server, hub, audit);
   registerAgentEventLog(server, hub, audit);
   registerAgentNet(server, hub, audit);

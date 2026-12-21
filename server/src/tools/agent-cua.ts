@@ -17,7 +17,7 @@ import { SCREENSHOT_EMBED_MAX_BYTES } from "./agent-screenshot.ts";
 import { z } from "zod";
 import { auditToolCall, type AuditLog } from "../audit.ts";
 import type { Hub } from "../hub.ts";
-import { SCREENSHOT_HTTP_PREFIX } from "../screenshots-http.ts";
+import { createScreenshotShareUrl, DEFAULT_SCREENSHOT_URL_TTL_SEC, SCREENSHOT_HTTP_PREFIX } from "../screenshots-http.ts";
 import { scheduleScreenshotPrune } from "../screenshots-retention.ts";
 import { downloadFile } from "../transfers.ts";
 import { registerJobTool, type JobToolDef } from "./job-tool.ts";
@@ -154,7 +154,12 @@ export function registerAgentCuaTools(
   server: McpServer,
   hub: Hub,
   audit: AuditLog,
-  opts: { screenshotDir: string; screenshotBaseUrl?: string },
+  opts: {
+    screenshotDir: string;
+    screenshotBaseUrl?: string;
+    screenshotSigningKey?: string;
+    screenshotUrlTtlSec?: number;
+  },
 ): void {
   const timeoutSchema = z.number().int().positive().max(TIMEOUT_MAX).optional().describe("Sidecar/job timeout in ms.");
   const bridgeSchema = z
@@ -759,9 +764,16 @@ function registerAgentCuaScreenshot(
   server: McpServer,
   hub: Hub,
   audit: AuditLog,
-  opts: { screenshotDir: string; screenshotBaseUrl?: string },
+  opts: {
+    screenshotDir: string;
+    screenshotBaseUrl?: string;
+    screenshotSigningKey?: string;
+    screenshotUrlTtlSec?: number;
+  },
 ): void {
   const { screenshotDir, screenshotBaseUrl } = opts;
+  const screenshotSigningKey = opts.screenshotSigningKey ?? "";
+  const screenshotUrlTtlSec = opts.screenshotUrlTtlSec ?? DEFAULT_SCREENSHOT_URL_TTL_SEC;
   interface Args {
     agent: string;
     window_id?: number;
@@ -825,7 +837,17 @@ function registerAgentCuaScreenshot(
         const sha256 = createHash("sha256").update(bytes).digest("hex");
         // Keep the directory bounded: drop everything older than the newest N.
         scheduleScreenshotPrune(screenshotDir, 0);
-        const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${basename(localPath)}`;
+        const fileName = basename(localPath);
+        const share = screenshotBaseUrl && screenshotSigningKey
+          ? createScreenshotShareUrl({
+              baseUrl: screenshotBaseUrl,
+              fileName,
+              shareToken: token,
+              signingKey: screenshotSigningKey,
+              ttlSec: screenshotUrlTtlSec,
+            })
+          : null;
+        const downloadPath = `${SCREENSHOT_HTTP_PREFIX}${fileName}`;
         // Always embed when small enough so MCP vision clients (e.g. Gemini)
         // can see the image; also return a downloadUrl for human download.
         const embed = bytes.length <= SCREENSHOT_EMBED_MAX_BYTES;
@@ -839,7 +861,7 @@ function registerAgentCuaScreenshot(
           embedded: embed,
           downloadPath,
           shareToken: token,
-          ...(screenshotBaseUrl ? { downloadUrl: `${screenshotBaseUrl}${downloadPath}?t=${token}` } : {}),
+          ...(share ? { downloadUrl: share.url, downloadUrlExpiresAt: share.expiresAt } : {}),
         };
 
         const content: Array<{ type: "text"; text: string } | { type: "image"; data: string; mimeType: string }> = [];

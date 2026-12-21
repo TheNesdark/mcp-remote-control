@@ -276,6 +276,7 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
       screenshotDir: config.screenshotDir,
       screenshotKeep: config.screenshotKeep,
       screenshotBaseUrl: screenshotBaseUrl(config),
+      screenshotUrlTtlSec: config.screenshotUrlTtlSec,
       streamBaseUrl: streamBaseUrl(config),
       audit,
       bearerToken: config.token,
