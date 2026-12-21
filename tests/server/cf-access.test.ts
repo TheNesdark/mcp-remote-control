@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   createCfAccessValidator,
+  DEFAULT_CF_ACCESS_ALLOWED_EMAILS,
   DEFAULT_CF_ACCESS_AUD,
   DEFAULT_CF_ACCESS_TEAM_DOMAIN,
 } from "../../server/src/cf-access.ts";
@@ -55,6 +56,7 @@ function baseClaims(overrides: Record<string, unknown> = {}): Record<string, unk
     aud: AUD,
     exp: NOW_SEC + 3600,
     iat: NOW_SEC,
+    sub: "user-123",
     email: "user@example.com",
     ...overrides,
   };
@@ -62,7 +64,7 @@ function baseClaims(overrides: Record<string, unknown> = {}): Record<string, unk
 
 function validatorFor(kp: Keypair) {
   return createCfAccessValidator(
-    { teamDomain: TEAM, aud: AUD },
+    { teamDomain: TEAM, aud: AUD, allowedEmails: ["user@example.com"] },
     { fetchJwks: async () => ({ keys: [kp.jwk] }), now: () => NOW_MS },
   );
 }
@@ -93,6 +95,17 @@ test("expired, wrong-aud, wrong-issuer and tampered tokens are rejected", async 
   expect(await validate(forged)).toBe(false);
 });
 
+test("emails outside the allowlist and missing identity claims are rejected", async () => {
+  const kp = await makeKeypair();
+  const validate = validatorFor(kp).validate.bind(validatorFor(kp));
+
+  expect(await validate(await signJwt(kp, baseClaims({ email: "other@example.com" })))).toBe(false);
+  expect(await validate(await signJwt(kp, baseClaims({ email: undefined })))).toBe(false);
+  expect(await validate(await signJwt(kp, baseClaims({ sub: undefined })))).toBe(false);
+  expect(await validate(await signJwt(kp, baseClaims({ sub: "   " })))).toBe(false);
+  expect(await validate(await signJwt(kp, baseClaims({ email: "USER@EXAMPLE.COM" })))).toBe(true);
+});
+
 test("unknown kid, wrong alg and garbage are rejected", async () => {
   const kp = await makeKeypair();
   const token = await signJwt(kp, baseClaims(), { kid: "rotated-away" });
@@ -111,13 +124,19 @@ test("config defaults pin this deployment's Access app; env can override or disa
   const defaults = loadConfig({});
   expect(defaults.cfAccessTeamDomain).toBe(DEFAULT_CF_ACCESS_TEAM_DOMAIN);
   expect(defaults.cfAccessAud).toBe(DEFAULT_CF_ACCESS_AUD);
+  expect(defaults.cfAccessAllowedEmails).toEqual([...DEFAULT_CF_ACCESS_ALLOWED_EMAILS]);
 
   const overridden = loadConfig({
     MRC_CF_ACCESS_TEAM_DOMAIN: "other.cloudflareaccess.com",
     MRC_CF_ACCESS_AUD: "other-aud",
+    MRC_CF_ACCESS_ALLOWED_EMAILS: " One@Example.com , two@example.com, one@example.com ",
   });
   expect(overridden.cfAccessTeamDomain).toBe("other.cloudflareaccess.com");
   expect(overridden.cfAccessAud).toBe("other-aud");
+  expect(overridden.cfAccessAllowedEmails).toEqual(["one@example.com", "two@example.com"]);
+
+  const none = loadConfig({ MRC_CF_ACCESS_ALLOWED_EMAILS: "" });
+  expect(none.cfAccessAllowedEmails).toEqual([]);
 
   const disabled = loadConfig({ MRC_CF_ACCESS_TEAM_DOMAIN: "", MRC_CF_ACCESS_AUD: "  " });
   expect(disabled.cfAccessTeamDomain).toBe("");

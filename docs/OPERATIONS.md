@@ -244,11 +244,18 @@ to `wss://<your-host>/agent`, no matter how often the server restarts.
 the origin. The OAuth authorization server is **Cloudflare Access with
 Managed OAuth** enabled on an Access application for the MCP hostname
 (this deployment: `mcp.hospitalmontelibano.me`, Access app type `mcp`,
-reusable email-OTP policy, AUD pinned by default in
+reusable email-OTP policy, AUD and email allowlist pinned by default in
 `server/src/cf-access.ts`). Tunnel ingress for that hostname points at the
 MCP HTTP face (`http://192.168.1.192:8788`; Dokploy publishes host port
 8788 for the hub application). Do **not** use Access service tokens for
 this: Gemini cannot send `CF-Access-Client-Id/Secret` headers.
+
+> **Access policy gotcha:** `include` rules are OR'd, `require` rules are
+> AND'd. Put the allowed **emails** in **Include**, and the One-time PIN
+> **login method** in **Require**. Putting `login_method` in `include`
+> grants access to *anyone* who authenticates with OTP, regardless of the
+> other email rules in that same `include` list. The origin enforces a
+> second allowlist (`MRC_CF_ACCESS_ALLOWED_EMAILS`) as defense in depth.
 
 Flow for a Gemini Custom App (`Settings → Connected Apps → Add a custom
 app`, URL `https://mcp.hospitalmontelibano.me/mcp` — no manual Client
@@ -264,9 +271,10 @@ ID/Secret needed, Gemini registers dynamically via DCR):
    PKCE; Cloudflare issues an Access JWT (24 h by default here).
 4. Gemini retries with `Authorization: Bearer <JWT>` (Access also forwards
    `Cf-Access-Jwt-Assertion`). The hub validates signature (team JWKS at
-   `/cdn-cgi/access/certs`), issuer, audience and expiry
-   (`server/src/cf-access.ts`, wired in `mcp-http.ts`/`service.ts`), then
-   serves tools exactly like the LAN Bearer-token path.
+   `/cdn-cgi/access/certs`), issuer, audience, expiry, a non-empty `sub`
+   and an allowlisted `email` (`server/src/cf-access.ts`, wired in
+   `mcp-http.ts`/`service.ts`), then serves tools exactly like the LAN
+   Bearer-token path.
 
 Notes:
 
@@ -278,6 +286,10 @@ Notes:
   relying on it.
 - `MRC_CF_ACCESS_TEAM_DOMAIN` / `MRC_CF_ACCESS_AUD` override the pinned
   defaults; setting either empty disables JWT auth (Bearer-only, LAN).
+- `MRC_CF_ACCESS_ALLOWED_EMAILS` (comma-separated) overrides the emails
+  accepted in the Access JWT; defaults to the two accounts in the Access
+  policy. An empty value rejects every Access JWT (the LAN Bearer still
+  works).
 - `/screenshots/…` also accepts the same Access JWT (or `MRC_TOKEN`), so a
   screenshot `downloadUrl` on `https://mcp.hospitalmontelibano.me` works
   for a browser session authenticated by Access. The tool also embeds the

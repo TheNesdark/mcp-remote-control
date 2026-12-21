@@ -8,6 +8,7 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { VERSION } from "@mrc/shared/version";
 import {
+  DEFAULT_CF_ACCESS_ALLOWED_EMAILS,
   DEFAULT_CF_ACCESS_AUD,
   DEFAULT_CF_ACCESS_TEAM_DOMAIN,
 } from "./cf-access.ts";
@@ -56,6 +57,8 @@ export interface ServerConfig {
    */
   cfAccessTeamDomain: string;
   cfAccessAud: string;
+  /** Emails accepted from Access JWTs (MRC_CF_ACCESS_ALLOWED_EMAILS, comma-separated). */
+  cfAccessAllowedEmails: string[];
   /** Auto-update: newest Pascal build announced in `welcome` (empty = off). */
   agentLatestVersion: string;
   /**
@@ -96,6 +99,11 @@ function portOrZero(raw: string | undefined, name: string, fallback: number): nu
     throw new Error(`${name} must be a TCP port or 0 to disable, got '${raw}'`);
   }
   return value;
+}
+
+function emailList(raw: string | undefined, fallback: readonly string[]): string[] {
+  const source = raw === undefined ? fallback : raw.split(",");
+  return [...new Set(source.map((email) => email.trim().toLowerCase()).filter((email) => email !== ""))];
 }
 
 /**
@@ -157,6 +165,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       env.MRC_CF_ACCESS_AUD === undefined
         ? DEFAULT_CF_ACCESS_AUD
         : env.MRC_CF_ACCESS_AUD.trim(),
+    cfAccessAllowedEmails: emailList(env.MRC_CF_ACCESS_ALLOWED_EMAILS, DEFAULT_CF_ACCESS_ALLOWED_EMAILS),
     // The version the hub announces comes from the repo (shared/version.ts):
     // it is the single source of truth for both the hub and the agent, and an
     // operator cannot pin an older one here.

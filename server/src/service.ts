@@ -261,12 +261,14 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
         ? createCfAccessValidator({
             teamDomain: config.cfAccessTeamDomain,
             aud: config.cfAccessAud,
+            allowedEmails: config.cfAccessAllowedEmails,
           })
         : undefined;
     if (cfAccess) {
       logger.info("cloudflare access jwt auth enabled for mcp http", {
         teamDomain: config.cfAccessTeamDomain,
         aud: `${config.cfAccessAud.slice(0, 8)}…`,
+        allowedEmails: config.cfAccessAllowedEmails.length,
       });
     }
     const handleMcp = createMcpHttpHandler(hub, {

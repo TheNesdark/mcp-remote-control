@@ -8,22 +8,31 @@
  * the resulting Access JWT as `Authorization: Bearer …` (Access also
  * forwards it as `Cf-Access-Jwt-Assertion`). This validator pins that JWT:
  * RS256 signature against the team's JWKS, exact issuer, exact audience
- * (the Access application's AUD tag) and expiry.
+ * (the Access application's AUD tag), expiry, user subject and an explicit
+ * email allowlist (so an Access policy misconfiguration cannot grant tool
+ * access to an arbitrary identity).
  *
  * The defaults below are this deployment's Access application
  * (`mcp.hospitalmontelibano.me`, team `hospitalmontelibano…`). The AUD tag
- * is a public identifier embedded in every issued JWT, not a secret; both
+ * is a public identifier embedded in every issued JWT, not a secret; these
  * values are overridable via `MRC_CF_ACCESS_TEAM_DOMAIN` /
- * `MRC_CF_ACCESS_AUD`, and setting either to empty disables the check
- * (e.g. local/LAN-only deployments that never face the edge).
+ * `MRC_CF_ACCESS_AUD` / `MRC_CF_ACCESS_ALLOWED_EMAILS`, and setting the
+ * first two to empty disables the check (e.g. local/LAN-only deployments
+ * that never face the edge).
  */
 
 export const DEFAULT_CF_ACCESS_TEAM_DOMAIN = "hospitalmontelibano.cloudflareaccess.com";
 export const DEFAULT_CF_ACCESS_AUD = "4abea2b122ae3d086a59e6b7a48a32764c7ac2ace7f1aea04f4cd5a37dcaaaf0";
+export const DEFAULT_CF_ACCESS_ALLOWED_EMAILS = [
+  "thenezdark@gmail.com",
+  "hospitallocalmontelibano@gmail.com",
+] as const;
 
 export interface CfAccessConfig {
   teamDomain: string;
   aud: string;
+  /** Emails accepted as the Access JWT identity (case-insensitive). Empty rejects every JWT. */
+  allowedEmails: readonly string[];
 }
 
 export interface AccessJwtValidator {
@@ -79,6 +88,9 @@ export function createCfAccessValidator(
     });
   const now = deps.now ?? Date.now;
   const issuer = `https://${config.teamDomain}`;
+  const allowedEmails = new Set(
+    config.allowedEmails.map((email) => email.trim().toLowerCase()).filter((email) => email !== ""),
+  );
   const keyCache = new Map<string, CryptoKey>();
 
   async function loadKeys(force: boolean): Promise<void> {
@@ -120,6 +132,9 @@ export function createCfAccessValidator(
         const nowSec = Math.floor(now() / 1000);
         if (typeof claims.exp !== "number" || nowSec > claims.exp + CLOCK_SKEW_SEC) return false;
         if (typeof claims.nbf === "number" && nowSec + CLOCK_SKEW_SEC < claims.nbf) return false;
+        if (typeof claims.sub !== "string" || claims.sub.trim() === "") return false;
+        const email = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
+        if (email === "" || !allowedEmails.has(email)) return false;
 
         const key = await keyFor(header.kid);
         if (!key) return false;
