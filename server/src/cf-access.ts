@@ -35,8 +35,40 @@ export interface CfAccessConfig {
   allowedEmails: readonly string[];
 }
 
+/** Why a JWT was rejected; safe to log (never includes the token). */
+export type AccessJwtFailure =
+  | "missing"
+  | "too_long"
+  | "malformed"
+  | "algorithm"
+  | "issuer"
+  | "audience"
+  | "expired"
+  | "not_yet_valid"
+  | "subject"
+  | "email"
+  | "jwks"
+  | "signature"
+  | "error";
+
+export interface AccessJwtValidation {
+  ok: boolean;
+  reason?: AccessJwtFailure;
+  /** Sanitized claims for operator logs (no token, no signature). */
+  claims?: {
+    kid?: string;
+    iss?: string;
+    aud?: string[];
+    exp?: number;
+    sub?: string;
+    email?: string;
+  };
+}
+
 export interface AccessJwtValidator {
   validate(token: string): Promise<boolean>;
+  /** Same checks as validate(), plus the rejection reason and safe claims. */
+  validateDetailed(token: string): Promise<AccessJwtValidation>;
 }
 
 interface Jwk {
@@ -115,40 +147,90 @@ export function createCfAccessValidator(
     return keyCache.get(kid);
   }
 
-  return {
-    async validate(token: string): Promise<boolean> {
+  function safeClaims(claims: Record<string, unknown> | undefined, kid?: string): AccessJwtValidation["claims"] {
+    if (!claims) return kid ? { kid } : undefined;
+    const aud = typeof claims.aud === "string"
+      ? [claims.aud]
+      : Array.isArray(claims.aud)
+        ? claims.aud.filter((value): value is string => typeof value === "string")
+        : undefined;
+    return {
+      ...(kid ? { kid } : {}),
+      ...(typeof claims.iss === "string" ? { iss: claims.iss } : {}),
+      ...(aud ? { aud } : {}),
+      ...(typeof claims.exp === "number" ? { exp: claims.exp } : {}),
+      ...(typeof claims.sub === "string" ? { sub: claims.sub } : {}),
+      ...(typeof claims.email === "string" ? { email: claims.email } : {}),
+    };
+  }
+
+  async function validateDetailed(token: string): Promise<AccessJwtValidation> {
+    try {
+      if (!token) return { ok: false, reason: "missing" };
+      if (token.length > MAX_TOKEN_LENGTH) return { ok: false, reason: "too_long" };
+      const parts = token.split(".");
+      if (parts.length !== 3) return { ok: false, reason: "malformed" };
+
+      let header: Record<string, unknown>;
+      let claims: Record<string, unknown>;
       try {
-        if (!token || token.length > MAX_TOKEN_LENGTH) return false;
-        const parts = token.split(".");
-        if (parts.length !== 3) return false;
-        const header = b64urlJson(parts[0]!);
-        if (header.alg !== "RS256" || typeof header.kid !== "string") return false;
-
-        const claims = b64urlJson(parts[1]!);
-        if (claims.iss !== issuer) return false;
-        const aud = claims.aud;
-        const audOk = aud === config.aud || (Array.isArray(aud) && aud.includes(config.aud));
-        if (!audOk) return false;
-        const nowSec = Math.floor(now() / 1000);
-        if (typeof claims.exp !== "number" || nowSec > claims.exp + CLOCK_SKEW_SEC) return false;
-        if (typeof claims.nbf === "number" && nowSec + CLOCK_SKEW_SEC < claims.nbf) return false;
-        if (typeof claims.sub !== "string" || claims.sub.trim() === "") return false;
-        const email = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
-        if (email === "" || !allowedEmails.has(email)) return false;
-
-        const key = await keyFor(header.kid);
-        if (!key) return false;
-        const signature = new Uint8Array(Buffer.from(parts[2]!, "base64url"));
-        const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
-        return await crypto.subtle.verify(
-          { name: "RSASSA-PKCS1-v1_5" },
-          key,
-          signature,
-          signingInput,
-        );
+        header = b64urlJson(parts[0]!);
+        claims = b64urlJson(parts[1]!);
       } catch {
-        return false;
+        return { ok: false, reason: "malformed" };
       }
-    },
+
+      const kid = typeof header.kid === "string" ? header.kid : undefined;
+      const safe = safeClaims(claims, kid);
+      if (header.alg !== "RS256" || kid === undefined) {
+        return { ok: false, reason: "algorithm", claims: safe };
+      }
+      if (claims.iss !== issuer) return { ok: false, reason: "issuer", claims: safe };
+
+      const aud = claims.aud;
+      const audOk = aud === config.aud || (Array.isArray(aud) && aud.includes(config.aud));
+      if (!audOk) return { ok: false, reason: "audience", claims: safe };
+
+      const nowSec = Math.floor(now() / 1000);
+      if (typeof claims.exp !== "number" || nowSec > claims.exp + CLOCK_SKEW_SEC) {
+        return { ok: false, reason: "expired", claims: safe };
+      }
+      if (typeof claims.nbf === "number" && nowSec + CLOCK_SKEW_SEC < claims.nbf) {
+        return { ok: false, reason: "not_yet_valid", claims: safe };
+      }
+      if (typeof claims.sub !== "string" || claims.sub.trim() === "") {
+        return { ok: false, reason: "subject", claims: safe };
+      }
+
+      const email = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
+      if (email === "" || !allowedEmails.has(email)) {
+        return { ok: false, reason: "email", claims: safe };
+      }
+
+      let key: CryptoKey | undefined;
+      try {
+        key = await keyFor(kid);
+      } catch {
+        return { ok: false, reason: "jwks", claims: safe };
+      }
+      if (!key) return { ok: false, reason: "jwks", claims: safe };
+
+      const signature = new Uint8Array(Buffer.from(parts[2]!, "base64url"));
+      const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+      const ok = await crypto.subtle.verify(
+        { name: "RSASSA-PKCS1-v1_5" },
+        key,
+        signature,
+        signingInput,
+      );
+      return ok ? { ok: true, claims: safe } : { ok: false, reason: "signature", claims: safe };
+    } catch {
+      return { ok: false, reason: "error" };
+    }
+  }
+
+  return {
+    validateDetailed,
+    validate: async (token: string) => (await validateDetailed(token)).ok,
   };
 }

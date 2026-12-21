@@ -120,6 +120,28 @@ test("unknown kid, wrong alg and garbage are rejected", async () => {
   expect(await validate("a.b.c")).toBe(false);
 });
 
+test("validateDetailed explains rejections with safe claims and no token", async () => {
+  const kp = await makeKeypair();
+  const validateDetailed = validatorFor(kp).validateDetailed.bind(validatorFor(kp));
+
+  expect((await validateDetailed(await signJwt(kp, baseClaims({ aud: "other-app" })))).reason).toBe("audience");
+  expect((await validateDetailed(await signJwt(kp, baseClaims({ iss: "https://evil.example.com" })))).reason).toBe("issuer");
+  expect((await validateDetailed(await signJwt(kp, baseClaims({ exp: NOW_SEC - 3600 })))).reason).toBe("expired");
+  expect((await validateDetailed(await signJwt(kp, baseClaims({ nbf: NOW_SEC + 3600 })))).reason).toBe("not_yet_valid");
+  expect((await validateDetailed(await signJwt(kp, baseClaims({ sub: " " })))).reason).toBe("subject");
+  expect((await validateDetailed(await signJwt(kp, baseClaims({ email: undefined })))).reason).toBe("email");
+
+  const forged = await validateDetailed(await signJwt(await makeKeypair(), baseClaims()));
+  expect(forged.reason).toBe("signature");
+  expect(forged.claims?.kid).toBe(kp.kid);
+
+  const good = await validateDetailed(await signJwt(kp, baseClaims()));
+  expect(good.ok).toBe(true);
+  expect(good.claims).toMatchObject({ aud: [AUD], email: "user@example.com", iss: `https://${TEAM}`, kid: kp.kid, sub: "user-123" });
+  expect(JSON.stringify(good)).not.toContain("token");
+  expect(JSON.stringify(good)).not.toContain("signature");
+});
+
 test("config defaults pin this deployment's Access app; env can override or disable", () => {
   const defaults = loadConfig({});
   expect(defaults.cfAccessTeamDomain).toBe(DEFAULT_CF_ACCESS_TEAM_DOMAIN);

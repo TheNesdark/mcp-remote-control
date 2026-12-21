@@ -24,9 +24,10 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { sameSecret } from "@mrc/shared/secret";
-import type { AccessJwtValidator } from "./cf-access.ts";
+import type { AccessJwtValidation, AccessJwtValidator } from "./cf-access.ts";
 import type { AuditLog } from "./audit.ts";
 import type { Hub } from "./hub.ts";
+import { logger } from "./log.ts";
 import { registerTools } from "./tools/index.ts";
 
 export const MCP_HTTP_PATH = "/mcp";
@@ -67,14 +68,35 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
     const auth = req.headers.get("authorization") ?? "";
     const bearer = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
     let authorized = bearer !== "" && sameSecret(bearer, opts.bearerToken);
+    let accessEmail: string | undefined;
     if (!authorized && opts.cfAccess) {
-      // Managed-OAuth clients send the Access JWT as the bearer token;
-      // browser-authenticated requests carry it in Cf-Access-Jwt-Assertion.
+      // Managed-OAuth clients send an opaque token as the bearer; Cloudflare
+      // resolves it and forwards the signed Access JWT in this header.
       const jwtHeader = req.headers.get("cf-access-jwt-assertion") ?? "";
-      if (jwtHeader !== "" && (await opts.cfAccess.validate(jwtHeader))) {
-        authorized = true;
-      } else if (bearer !== "" && (await opts.cfAccess.validate(bearer))) {
-        authorized = true;
+      const candidates: Array<{ source: "assertion" | "bearer"; token: string }> = [];
+      if (jwtHeader !== "") candidates.push({ source: "assertion", token: jwtHeader });
+      if (bearer !== "") candidates.push({ source: "bearer", token: bearer });
+      let lastFailure: AccessJwtValidation | undefined;
+      for (const candidate of candidates) {
+        const result = await opts.cfAccess.validateDetailed(candidate.token);
+        if (result.ok) {
+          authorized = true;
+          accessEmail = result.claims?.email;
+          break;
+        }
+        lastFailure = result;
+      }
+      if (!authorized && lastFailure) {
+        logger.warn("mcp http access jwt rejected", {
+          source: jwtHeader !== "" ? "assertion" : "bearer",
+          reason: lastFailure.reason,
+          kid: lastFailure.claims?.kid,
+          iss: lastFailure.claims?.iss,
+          aud: lastFailure.claims?.aud,
+          exp: lastFailure.claims?.exp,
+          sub: lastFailure.claims?.sub,
+          email: lastFailure.claims?.email,
+        });
       }
     }
     if (!authorized) {
@@ -82,6 +104,9 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
     }
 
     const sessionId = req.headers.get(SESSION_HEADER);
+    if (accessEmail !== undefined && sessionId === null) {
+      logger.info("mcp http access jwt accepted", { email: accessEmail });
+    }
     if (sessionId !== null) {
       const session = sessions.get(sessionId);
       if (!session) return Response.json({ error: "not found" }, { status: 404 });

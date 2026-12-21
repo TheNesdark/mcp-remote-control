@@ -4,6 +4,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { FakeAgent } from "../../scripts/fake-agent.ts";
 import { testServerConfig } from "../../scripts/test-utils.ts";
 import type { ServerConfig } from "../../server/src/config.ts";
+import type { AccessJwtValidator } from "../../server/src/cf-access.ts";
 import { createMcpHttpHandler } from "../../server/src/mcp-http.ts";
 import { createService, type Service } from "../../server/src/service.ts";
 
@@ -43,12 +44,18 @@ async function startHttp(cfAccess?: { validate(token: string): Promise<boolean> 
   agents.push(agent);
   await agent.start();
 
+  const validator: AccessJwtValidator | undefined = cfAccess
+    ? {
+        validate: cfAccess.validate,
+        validateDetailed: async (token) => ({ ok: await cfAccess.validate(token) }),
+      }
+    : undefined;
   const handler = createMcpHttpHandler(service.hub, {
     version: "0.5.0-test",
     screenshotDir: "/tmp/mrc-test-screenshots",
     audit: service.audit,
     bearerToken: TOKEN,
-    ...(cfAccess ? { cfAccess } : {}),
+    ...(validator ? { cfAccess: validator } : {}),
   });
   httpServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: handler });
   return `http://127.0.0.1:${httpServer.port}/mcp`;
