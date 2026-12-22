@@ -42,6 +42,10 @@ export interface McpHttpOptions {
   screenshotBaseUrl?: string;
   /** Lifetime in seconds of signed public screenshot URLs (default 1 hour). */
   screenshotUrlTtlSec?: number;
+  /** Where agent_fs_share stores exported files. */
+  filesDir?: string;
+  /** Lifetime in seconds of signed public file URLs (default 1 hour). */
+  fileUrlTtlSec?: number;
   /** Base URL clients use to view live streams (empty = relative only). */
   streamBaseUrl?: string;
   audit: AuditLog;
@@ -128,6 +132,8 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
       screenshotBaseUrl: opts.screenshotBaseUrl,
       screenshotUrlTtlSec: opts.screenshotUrlTtlSec,
       screenshotSigningKey: opts.bearerToken,
+      filesDir: opts.filesDir,
+      fileUrlTtlSec: opts.fileUrlTtlSec,
       streamBaseUrl: opts.streamBaseUrl,
       audit: opts.audit,
     });

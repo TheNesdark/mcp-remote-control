@@ -10,6 +10,7 @@ import { Hub, type WsData } from "./hub.ts";
 import { logger, setLogLevel } from "./log.ts";
 import { createMcpHttpHandler, MCP_HTTP_PATH } from "./mcp-http.ts";
 import { createRegistry, type TokenRegistry } from "./registry.ts";
+import { FILE_HTTP_PREFIX, handleFileRequest } from "./files-http.ts";
 import { handleScreenshotRequest, SCREENSHOT_HTTP_PREFIX } from "./screenshots-http.ts";
 import { handleStreamRequest, STREAM_HTTP_PREFIX } from "./stream-http.ts";
 import { Streams } from "./streams.ts";
@@ -277,6 +278,8 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
       screenshotKeep: config.screenshotKeep,
       screenshotBaseUrl: screenshotBaseUrl(config),
       screenshotUrlTtlSec: config.screenshotUrlTtlSec,
+      filesDir: config.filesDir,
+      fileUrlTtlSec: config.fileUrlTtlSec,
       streamBaseUrl: streamBaseUrl(config),
       audit,
       bearerToken: config.token,
@@ -297,6 +300,9 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
         // also accepts a Cloudflare Access JWT when configured).
         if (url.pathname.startsWith(SCREENSHOT_HTTP_PREFIX)) {
           return handleScreenshotRequest(req, config.screenshotDir, config.token, cfAccess);
+        }
+        if (url.pathname.startsWith(FILE_HTTP_PREFIX)) {
+          return handleFileRequest(req, config.filesDir, config.token, cfAccess);
         }
         if (url.pathname.startsWith(STREAM_HTTP_PREFIX)) {
           return handleStreamRequest(req, { hub, streams, token: config.token });

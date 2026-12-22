@@ -5,6 +5,7 @@ import { registerAgentSessions, registerAgentSoftware, registerAgentTime } from 
 import { registerAgentEventLog } from "./agent-eventlog.ts";
 import { registerAgentExec } from "./agent-exec.ts";
 import { registerAgentFs } from "./agent-fs.ts";
+import { registerAgentFsShare } from "./agent-fs-share.ts";
 import { registerAgentInfo } from "./agent-info.ts";
 import { registerAgentDiagnose } from "./agent-diagnose.ts";
 import { registerAgentSettings } from "./agent-settings.ts";
@@ -24,11 +25,16 @@ import { registerAgentCuaTools } from "./agent-cua.ts";
 import { registerAgentServices } from "./agent-services.ts";
 import { registerAgentNative } from "./agent-native.ts";
 import { registerAgentsList } from "./agents-list.ts";
+import { DEFAULT_FILE_URL_TTL_SEC } from "../files-http.ts";
 import { DEFAULT_SCREENSHOT_URL_TTL_SEC } from "../screenshots-http.ts";
 
 export interface ToolsOptions {
   /** Where agent_screenshot saves pulled images. */
   screenshotDir: string;
+  /** Where agent_fs_share saves exported files. */
+  filesDir?: string;
+  /** Lifetime in seconds of signed public file URLs (default 1 hour). */
+  fileUrlTtlSec?: number;
   /** Newest screenshots to keep on disk (0 = keep everything). */
   screenshotKeep?: number;
   /** Base URL clients use to fetch those images (empty = relative path only). */
@@ -60,6 +66,8 @@ export function registerTools(server: McpServer, hub: Hub, options: ToolsOptions
     screenshotUrlTtlSec,
     screenshotSigningKey,
     streamBaseUrl,
+    filesDir,
+    fileUrlTtlSec,
   } = options;
   const ttlSec = screenshotUrlTtlSec ?? DEFAULT_SCREENSHOT_URL_TTL_SEC;
   const signingKey = screenshotSigningKey ?? "";
@@ -67,6 +75,15 @@ export function registerTools(server: McpServer, hub: Hub, options: ToolsOptions
   registerAgentExec(server, hub, audit);
   registerAgentJobs(server, hub, audit);
   registerAgentFs(server, hub, audit);
+  if (filesDir) {
+    registerAgentFsShare(server, hub, {
+      filesDir,
+      baseUrl: screenshotBaseUrl ?? "",
+      signingKey,
+      defaultTtlSec: fileUrlTtlSec ?? DEFAULT_FILE_URL_TTL_SEC,
+      audit,
+    });
+  }
   registerAgentInfo(server, hub, audit);
   registerAgentDiagnose(server, hub, audit);
   registerAgentSettings(server, hub, audit);

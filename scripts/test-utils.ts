@@ -71,6 +71,8 @@ export function testServerConfig(token: string, overrides: Partial<ServerConfig>
     screenshotDir: "/tmp/mrc-test-screenshots",
     screenshotKeep: 0,
     screenshotUrlTtlSec: 3600,
+    filesDir: "/tmp/mrc-test-files",
+    fileUrlTtlSec: 3600,
     dataDir: "/tmp/mrc-test-data",
     dbPath: ":memory:",
     auditPath: "/tmp/mrc-test-audit.jsonl",
