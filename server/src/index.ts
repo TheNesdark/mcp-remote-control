@@ -34,6 +34,7 @@ import { argFlag, argString, parseArgv } from "@mrc/shared/args";
 import { loadConfig, screenshotBaseUrl, streamBaseUrl } from "./config.ts";
 import { logger, setLogLevel } from "./log.ts";
 import { createService } from "./service.ts";
+import { createServerInfo, SERVER_NAME } from "./server-info.ts";
 import { registerTools } from "./tools/index.ts";
 
 import { VERSION } from "@mrc/shared/version";
@@ -54,7 +55,7 @@ const service = createService(config, VERSION);
 
 let transport: StdioServerTransport | null = null;
 if (!noStdio) {
-  const mcp = new McpServer({ name: "mcp-remote-control", version: VERSION });
+  const mcp = new McpServer(createServerInfo(VERSION));
   registerTools(mcp, service.hub, {
     screenshotDir: config.screenshotDir,
     screenshotKeep: config.screenshotKeep,
@@ -67,7 +68,7 @@ if (!noStdio) {
 
   transport = new StdioServerTransport();
   await mcp.connect(transport);
-  logger.info("mcp server connected over stdio", { name: "mcp-remote-control", version: VERSION });
+  logger.info("mcp server connected over stdio", { name: SERVER_NAME, version: VERSION });
 } else {
   logger.info("mcp stdio disabled (--no-mcp-stdio); serving hub" + (service.mcpHttpPort > 0 ? " + mcp http" : " only"));
 }

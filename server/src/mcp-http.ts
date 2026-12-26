@@ -28,6 +28,7 @@ import type { AccessJwtValidation, AccessJwtValidator } from "./cf-access.ts";
 import type { AuditLog } from "./audit.ts";
 import type { Hub } from "./hub.ts";
 import { logger } from "./log.ts";
+import { createServerInfo } from "./server-info.ts";
 import { registerTools } from "./tools/index.ts";
 
 export const MCP_HTTP_PATH = "/mcp";
@@ -125,7 +126,7 @@ export function createMcpHttpHandler(hub: Hub, opts: McpHttpOptions): McpHttpHan
       );
     }
 
-    const mcp = new McpServer({ name: "mcp-remote-control", version: opts.version });
+    const mcp = new McpServer(createServerInfo(opts.version));
     registerTools(mcp, hub, {
       screenshotDir: opts.screenshotDir,
       screenshotKeep: opts.screenshotKeep,

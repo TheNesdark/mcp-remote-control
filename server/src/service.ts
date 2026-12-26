@@ -9,6 +9,7 @@ import { screenshotBaseUrl, streamBaseUrl, type ServerConfig } from "./config.ts
 import { Hub, type WsData } from "./hub.ts";
 import { logger, setLogLevel } from "./log.ts";
 import { createMcpHttpHandler, MCP_HTTP_PATH } from "./mcp-http.ts";
+import { HOSPITAL_ICON_PNG_BYTES, HOSPITAL_ICON_SVG, HOSPITAL_ICON_SVG_DATA_URI, SERVER_NAME } from "./server-info.ts";
 import { createRegistry, type TokenRegistry } from "./registry.ts";
 import { FILE_HTTP_PREFIX, handleFileRequest } from "./files-http.ts";
 import { handleScreenshotRequest, SCREENSHOT_HTTP_PREFIX } from "./screenshots-http.ts";
@@ -172,11 +173,12 @@ export function createService(config: ServerConfig, version = "0.0.0"): Service 
           const online = hub.list().filter((a) => a.online).length;
           const html = `<!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>mcp-remote-control — agente</title>
+<title>${SERVER_NAME} — agente</title>
+<link rel="icon" type="image/svg+xml" href="${HOSPITAL_ICON_SVG_DATA_URI}">
 <style>body{font-family:system-ui,sans-serif;margin:3rem auto;max-width:34rem;padding:0 1rem;color:#1a1a1a}
 a.btn{display:inline-block;background:#2563eb;color:#fff;text-decoration:none;padding:.7rem 1.2rem;border-radius:.5rem;font-weight:600}
 code{background:#f0f0f0;padding:.1rem .3rem;border-radius:.25rem}</style></head>
-<body><h1>mcp-remote-control</h1>
+<body><h1>${SERVER_NAME}</h1>
 <p>Hub del agente — versión ${version} · agentes en línea: ${online}</p>
 <p><a class="btn" id="download" href="${AGENT_PASCAL_BINARY_PATH}">Descargar agente (rc-agent-pascal.exe)</a></p>
 <p>Ejecuta el archivo descargado: conecta solo a este hub (IP y token embebidos).
@@ -306,6 +308,22 @@ El nombre del agente será el de este equipo; para otro nombre usa el instalador
         }
         if (url.pathname.startsWith(STREAM_HTTP_PREFIX)) {
           return handleStreamRequest(req, { hub, streams, token: config.token });
+        }
+        if (url.pathname === "/icon.svg" && req.method === "GET") {
+          return new Response(HOSPITAL_ICON_SVG, {
+            headers: {
+              "content-type": "image/svg+xml; charset=utf-8",
+              "cache-control": "public, max-age=86400",
+            },
+          });
+        }
+        if ((url.pathname === "/icon.png" || url.pathname === "/favicon.ico") && req.method === "GET") {
+          return new Response(HOSPITAL_ICON_PNG_BYTES, {
+            headers: {
+              "content-type": "image/png",
+              "cache-control": "public, max-age=86400",
+            },
+          });
         }
         if (
           url.pathname === MCP_HTTP_PATH &&
